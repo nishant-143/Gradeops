@@ -1,5 +1,4 @@
 import apiClient from './client';
-import { useAuthStore } from '../store/authStore';
 
 /**
  * Exam API endpoints
@@ -8,15 +7,9 @@ export const examsAPI = {
   /**
    * List all exams for current user
    */
-  listExams: async (limit = 20, offset = 0) => {
-    const { user, role } = useAuthStore.getState();
+  listExams: async (limit = 500, offset = 0) => {
+    // The server returns only their own exams to instructors, and all to TAs
     const params = { limit, offset };
-    
-    // Instructors only see their own exams, TAs can see everything
-    if (role === 'instructor' && user?.id) {
-      params.instructor_id = user.id;
-    }
-    
     const response = await apiClient.get('/api/exams', { params });
     return response.data;
   },
@@ -32,16 +25,11 @@ export const examsAPI = {
   /**
    * Create new exam
    */
-  createExam: async (title) => {
-    const user = useAuthStore.getState().user;
-    const response = await apiClient.post('/api/exams', 
-      { title },
-      {
-        params: {
-          instructor_id: user?.id,
-        }
-      }
-    );
+  createExam: async (title, description = '') => {
+    const response = await apiClient.post('/api/exams', {
+      title: title.trim(),
+      description: description.trim() || null,
+    });
     return response.data;
   },
 
@@ -49,7 +37,7 @@ export const examsAPI = {
    * Update exam
    */
   updateExam: async (examId, updates) => {
-    const response = await apiClient.patch(`/api/exams/${examId}`, updates);
+    const response = await apiClient.put(`/api/exams/${examId}`, updates);
     return response.data;
   },
 

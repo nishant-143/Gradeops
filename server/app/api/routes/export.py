@@ -7,12 +7,11 @@ Endpoints:
 """
 
 import logging
-from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
-import io
 
+from app.core.access import get_exam_for
 from app.core.dependencies import require_role
 from app.core.supabase import get_db_session
 from app.services import ExportService
@@ -35,7 +34,7 @@ def export_grades_csv(
     include_justifications: bool = False,
     include_plagiarism: bool = False,
     db: Session = Depends(get_db_session),
-    _user=Depends(require_role("instructor")),
+    user=Depends(require_role("instructor")),
 ):
     """
     Export exam grades as CSV.
@@ -53,7 +52,7 @@ def export_grades_csv(
         CSV file as download
     """
     try:
-        exam_uuid = UUID(exam_id)
+        exam_uuid = get_exam_for(db, user, exam_id).id
         
         csv_content = ExportService.generate_csv(
             db,
@@ -71,7 +70,6 @@ def export_grades_csv(
         logger.info(f"CSV export generated for exam {exam_id}")
         
         # Return as streaming response
-        output = io.StringIO(csv_content)
         
         return StreamingResponse(
             iter([csv_content]),
@@ -103,7 +101,7 @@ def export_grades_csv(
 def get_export_summary(
     exam_id: str,
     db: Session = Depends(get_db_session),
-    _user=Depends(require_role("instructor")),
+    user=Depends(require_role("instructor")),
 ):
     """
     Get comprehensive summary report for exam.
@@ -123,7 +121,7 @@ def get_export_summary(
         Summary report dictionary
     """
     try:
-        exam_uuid = UUID(exam_id)
+        exam_uuid = get_exam_for(db, user, exam_id).id
         
         summary = ExportService.get_exam_summary(db, exam_uuid)
         

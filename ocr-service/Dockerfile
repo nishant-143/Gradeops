@@ -1,10 +1,7 @@
 FROM python:3.11-slim
 
-# Install Tesseract OCR engine + English language pack
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    tesseract-ocr \
-    tesseract-ocr-eng \
-    libglib2.0-0 \
+# Needed by onnxruntime
+RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

@@ -1,5 +1,5 @@
 import React from 'react'
-import { TrendingUp, Brain } from 'lucide-react'
+import { Brain } from 'lucide-react'
 
 const COLORS = ['#6366f1', '#8b5cf6', '#3b82f6', '#10b981', '#f59e0b', '#ef4444']
 
@@ -72,7 +72,7 @@ function GradeBreakdown({ grade }) {
                     {criterion.name || `Criterion ${i + 1}`}
                   </p>
                   <p style={{ fontSize: 13, fontWeight: 700, color: '#e2e8f0' }}>
-                    {criterion.marks}<span style={{ color: '#475569', fontWeight: 400 }}>/{criterion.max_marks}</span>
+                    {criterion.marks}{criterion.max_marks !== null && <span style={{ color: '#475569', fontWeight: 400 }}>/{criterion.max_marks}</span>}
                   </p>
                 </div>
                 <div style={{
@@ -115,7 +115,7 @@ function GradeBreakdown({ grade }) {
           <p style={{ fontSize: 11, fontWeight: 700, color: '#818cf8', marginBottom: 4, letterSpacing: '0.04em' }}>
             AI FEEDBACK
           </p>
-          <p style={{ fontSize: 12, color: '#94a3b8', lineHeight: 1.6 }}>{grade.feedback}</p>
+          <p style={{ fontSize: 12, color: '#94a3b8', lineHeight: 1.6, whiteSpace: 'pre-line' }}>{grade.feedback}</p>
         </div>
       )}
     </div>

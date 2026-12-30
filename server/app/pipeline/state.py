@@ -12,6 +12,7 @@ class GradeState(TypedDict):
     answer_region_id: str
     question_id: str
     raw_ocr_text: Optional[str]
+    ocr_confidence: Optional[float]
     rubric: Dict[str, Any]
     all_embeddings: List[Dict[str, Any]]
 
@@ -28,4 +29,5 @@ class GradeState(TypedDict):
     similar_submission_ids: List[str]
     embedding: List[float]
     needs_manual_review: bool
+    manual_review_reason: str
     errors: List[str]

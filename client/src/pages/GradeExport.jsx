@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react'
+import React, { useState, useEffect, useCallback } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import Layout from '../components/Layout'
 import {
@@ -7,14 +7,62 @@ import {
   Clock, BarChart3, Users, BookOpen, ArrowRight, RefreshCw, Cpu
 } from 'lucide-react'
 import { examsAPI, submissionsAPI, rubricsAPI, systemAPI, pipelineAPI } from '../api'
+import AccuracyCheck from '../components/dashboard/AccuracyCheck'
 import { useToast } from '../hooks'
+import { errorMessage } from '../utils/errors'
 
 const STATUS_BADGES = {
   uploaded:   { label: 'Uploaded',   bg: 'rgba(59,130,246,0.1)',  border: 'rgba(59,130,246,0.2)',  color: '#93c5fd' },
   processing: { label: 'Processing', bg: 'rgba(245,158,11,0.1)', border: 'rgba(245,158,11,0.2)', color: '#fcd34d' },
   graded:     { label: 'Graded',     bg: 'rgba(16,185,129,0.1)', border: 'rgba(16,185,129,0.2)', color: '#6ee7b7' },
-  error:      { label: 'Error',      bg: 'rgba(239,68,68,0.1)',  border: 'rgba(239,68,68,0.2)',  color: '#fca5a5' },
+  queued:     { label: 'Queued',     bg: 'rgba(148,163,184,0.1)', border: 'rgba(148,163,184,0.2)', color: '#cbd5e1' },
+  failed:     { label: 'Failed',     bg: 'rgba(239,68,68,0.1)',  border: 'rgba(239,68,68,0.2)',  color: '#fca5a5' },
 }
+
+const ToggleSwitch = ({ checked, onChange, label }) => (
+  <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, cursor: 'pointer' }}>
+    <span style={{ fontSize: 14, color: '#94a3b8' }}>{label}</span>
+    <div
+      onClick={() => onChange(!checked)}
+      style={{
+        width: 42, height: 24, borderRadius: 12, position: 'relative',
+        background: checked ? 'linear-gradient(135deg,#6366f1,#818cf8)' : 'rgba(255,255,255,0.1)',
+        border: `1px solid ${checked ? 'rgba(99,102,241,0.4)' : 'rgba(255,255,255,0.1)'}`,
+        transition: 'all 250ms ease', flexShrink: 0, cursor: 'pointer',
+        boxShadow: checked ? '0 0 10px rgba(99,102,241,0.3)' : 'none',
+      }}
+    >
+      <div style={{
+        position: 'absolute', top: 3,
+        left: checked ? 20 : 3,
+        width: 16, height: 16, borderRadius: '50%',
+        background: '#fff',
+        transition: 'left 250ms ease',
+        boxShadow: '0 1px 4px rgba(0,0,0,0.3)',
+      }} />
+    </div>
+  </label>
+)
+
+const StatCard = ({ icon: Icon, color, label, value }) => (
+  <div style={{
+    padding: '16px 18px', borderRadius: 12,
+    background: 'rgba(255,255,255,0.03)', border: '1px solid rgba(255,255,255,0.07)',
+    display: 'flex', alignItems: 'center', gap: 14,
+  }}>
+    <div style={{
+      width: 40, height: 40, borderRadius: 10,
+      background: `${color}15`, border: `1px solid ${color}25`,
+      display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0,
+    }}>
+      <Icon size={20} color={color} />
+    </div>
+    <div>
+      <p style={{ fontSize: 11, color: '#475569', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.04em' }}>{label}</p>
+      <p style={{ fontSize: 22, fontWeight: 800, color: '#e2e8f0', marginTop: 2 }}>{value}</p>
+    </div>
+  </div>
+)
 
 export default function GradeExport() {
   const { examId: paramExamId } = useParams()
@@ -29,24 +77,8 @@ export default function GradeExport() {
   
   const [ocrRunning, setOcrRunning] = useState(false)
   const [llmConfigured, setLlmConfigured] = useState(false)
-  const [pipelineTriggered, setPipelineTriggered] = useState(false)
+  const [jobs, setJobs] = useState({}) // submission id -> its newest grading job
   const [isTriggering, setIsTriggering] = useState(false)
-
-  const handleTriggerPipeline = async () => {
-    if (submissions.length === 0) return
-    setIsTriggering(true)
-    try {
-      await Promise.all(
-        submissions.map(sub => pipelineAPI.trigger(sub.id))
-      )
-      toast.success('AI grading pipeline triggered for all submissions!')
-      await loadExamDetails(selectedExamId)
-    } catch (err) {
-      toast.error('Failed to trigger pipeline')
-    } finally {
-      setIsTriggering(false)
-    }
-  }
 
   const [format, setFormat] = useState('csv')
   const [includeJustification, setIncludeJustification] = useState(true)
@@ -55,52 +87,103 @@ export default function GradeExport() {
   const [isLoadingExams, setIsLoadingExams] = useState(true)
   const [isLoadingDetails, setIsLoadingDetails] = useState(false)
 
-  useEffect(() => { loadExams() }, [])
+  useEffect(() => {
+    const loadExams = async () => {
+      try {
+        const data = await examsAPI.listExams()
+        const list = data.exams || []
+        setExams(list)
+        if (list.length > 0) setSelectedExamId(current => current || list[0].id)
+      } catch (error) {
+        toast.error(errorMessage(error, 'Failed to load exams'))
+      } finally { setIsLoadingExams(false) }
+    }
+    loadExams()
+  }, [toast])
+
+  /* The part that changes while grading runs */
+  const fetchProgress = useCallback(async (examId) => {
+    const [subsData, summaryData, pipelineData] = await Promise.allSettled([
+      submissionsAPI.listSubmissions(examId),
+      examsAPI.exportJSON(examId),
+      pipelineAPI.getHistory(examId),
+    ])
+    const newest = {}
+    if (pipelineData.status === 'fulfilled') {
+      // The history starts with the newest job
+      for (const job of pipelineData.value.history) newest[job.submission_id] ??= job
+    }
+    return {
+      submissions: subsData.status === 'fulfilled' ? subsData.value.submissions || [] : [],
+      summary: summaryData.status === 'fulfilled' ? summaryData.value : null,
+      jobs: newest,
+    }
+  }, [])
+
+  const showProgress = useCallback((progress) => {
+    setSubmissions(progress.submissions)
+    setExamSummary(progress.summary)
+    setJobs(progress.jobs)
+  }, [])
+
+  const loadExamDetails = useCallback(async (examId, isCurrent = () => true) => {
+    setIsLoadingDetails(true)
+    const [progress, rubricData, health] = await Promise.all([
+      fetchProgress(examId),
+      rubricsAPI.getRubricByExam(examId).catch(() => null),
+      systemAPI.getHealth(),
+    ])
+    if (!isCurrent()) return
+    showProgress(progress)
+    setRubric(rubricData)
+    setOcrRunning(!!health.services?.ocr)
+    setLlmConfigured(!!health.services?.llm)
+    setIsLoadingDetails(false)
+  }, [fetchProgress, showProgress])
 
   useEffect(() => {
-    if (selectedExamId) loadExamDetails(selectedExamId)
-  }, [selectedExamId])
+    if (!selectedExamId) return
+    let active = true
+    loadExamDetails(selectedExamId, () => active)
+    return () => { active = false }
+  }, [selectedExamId, loadExamDetails])
 
-  const loadExams = async () => {
-    try {
-      const data = await examsAPI.listExams()
-      const list = data.exams || []
-      setExams(list)
-      if (!selectedExamId && list.length > 0) setSelectedExamId(list[0].id)
-    } catch {
-      toast.error('Failed to load exams')
-    } finally { setIsLoadingExams(false) }
+  const isActiveJob = (job) => job?.status === 'queued' || job?.status === 'running'
+  const isGrading = submissions.some(sub => isActiveJob(jobs[sub.id]))
+
+  /* Follow the grading while it runs */
+  useEffect(() => {
+    if (!isGrading || !selectedExamId) return
+    let active = true
+    const timer = setInterval(async () => {
+      const progress = await fetchProgress(selectedExamId)
+      if (active) showProgress(progress)
+    }, 4000)
+    return () => { active = false; clearInterval(timer) }
+  }, [isGrading, selectedExamId, fetchProgress, showProgress])
+
+  const ungraded = submissions.filter(sub => sub.status !== 'graded')
+  const waiting = ungraded.filter(sub => !isActiveJob(jobs[sub.id]))
+  const canGrade = ocrRunning && llmConfigured && rubric !== null && waiting.length > 0
+
+  const handleTriggerPipeline = async () => {
+    setIsTriggering(true)
+    const results = await Promise.allSettled(waiting.map(sub => pipelineAPI.trigger(sub.id)))
+    const failures = results.filter(r => r.status === 'rejected')
+    const started = results.length - failures.length
+    if (started > 0) toast.success(`AI grading started for ${started} submission${started > 1 ? 's' : ''}`)
+    if (failures.length > 0) toast.error(errorMessage(failures[0].reason, 'Failed to start the grading'))
+    showProgress(await fetchProgress(selectedExamId))
+    setIsTriggering(false)
   }
 
-  const loadExamDetails = async (examId) => {
-    setIsLoadingDetails(true)
-    try {
-      const [subsData, rubricData, summaryData, healthData, pipelineData] = await Promise.allSettled([
-        submissionsAPI.listSubmissions(examId),
-        rubricsAPI.getRubricByExam(examId),
-        examsAPI.exportJSON(examId),
-        systemAPI.getHealth(),
-        pipelineAPI.getHistory(examId),
-      ])
-      
-      const loadedSubs = subsData.status === 'fulfilled' ? (subsData.value.submissions || []) : []
-      setSubmissions(loadedSubs)
-      setRubric(rubricData.status === 'fulfilled' ? rubricData.value : null)
-      setExamSummary(summaryData.status === 'fulfilled' ? summaryData.value : null)
-      
-      if (healthData.status === 'fulfilled' && healthData.value.services) {
-        setOcrRunning(!!healthData.value.services.ocr)
-        setLlmConfigured(!!healthData.value.services.llm)
-      }
-      
-      if (pipelineData.status === 'fulfilled' && pipelineData.value.history) {
-        setPipelineTriggered(pipelineData.value.history.length > 0 && pipelineData.value.history.length >= loadedSubs.length)
-      } else {
-        setPipelineTriggered(false)
-      }
-    } catch {
-      // handled by allSettled
-    } finally { setIsLoadingDetails(false) }
+  /* Status of a submission, with the state of its grading job */
+  const getStatus = (sub) => {
+    const job = jobs[sub.id]
+    if (job?.status === 'queued') return 'queued'
+    if (job?.status === 'running') return 'processing'
+    if (job?.status === 'failed' && sub.status !== 'graded') return 'failed'
+    return sub.status
   }
 
   const selectedExam = exams.find(e => e.id === selectedExamId)
@@ -125,8 +208,8 @@ export default function GradeExport() {
       document.body.appendChild(a); a.click()
       document.body.removeChild(a); URL.revokeObjectURL(url)
       toast.success(`${format.toUpperCase()} downloaded!`)
-    } catch {
-      toast.error('Export failed. Make sure the exam has grades.')
+    } catch (error) {
+      toast.error(errorMessage(error, 'Export failed. Make sure the exam has grades.'))
     } finally { setIsExporting(false) }
   }
 
@@ -146,51 +229,6 @@ export default function GradeExport() {
       </span>
     )
   }
-
-  const ToggleSwitch = ({ checked, onChange, label }) => (
-    <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, cursor: 'pointer' }}>
-      <span style={{ fontSize: 14, color: '#94a3b8' }}>{label}</span>
-      <div
-        onClick={() => onChange(!checked)}
-        style={{
-          width: 42, height: 24, borderRadius: 12, position: 'relative',
-          background: checked ? 'linear-gradient(135deg,#6366f1,#818cf8)' : 'rgba(255,255,255,0.1)',
-          border: `1px solid ${checked ? 'rgba(99,102,241,0.4)' : 'rgba(255,255,255,0.1)'}`,
-          transition: 'all 250ms ease', flexShrink: 0, cursor: 'pointer',
-          boxShadow: checked ? '0 0 10px rgba(99,102,241,0.3)' : 'none',
-        }}
-      >
-        <div style={{
-          position: 'absolute', top: 3,
-          left: checked ? 20 : 3,
-          width: 16, height: 16, borderRadius: '50%',
-          background: '#fff',
-          transition: 'left 250ms ease',
-          boxShadow: '0 1px 4px rgba(0,0,0,0.3)',
-        }} />
-      </div>
-    </label>
-  )
-
-  const StatCard = ({ icon: Icon, color, label, value }) => (
-    <div style={{
-      padding: '16px 18px', borderRadius: 12,
-      background: 'rgba(255,255,255,0.03)', border: '1px solid rgba(255,255,255,0.07)',
-      display: 'flex', alignItems: 'center', gap: 14,
-    }}>
-      <div style={{
-        width: 40, height: 40, borderRadius: 10,
-        background: `${color}15`, border: `1px solid ${color}25`,
-        display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0,
-      }}>
-        <Icon size={20} color={color} />
-      </div>
-      <div>
-        <p style={{ fontSize: 11, color: '#475569', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.04em' }}>{label}</p>
-        <p style={{ fontSize: 22, fontWeight: 800, color: '#e2e8f0', marginTop: 2 }}>{value}</p>
-      </div>
-    </div>
-  )
 
   return (
     <Layout>
@@ -276,9 +314,9 @@ export default function GradeExport() {
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 14 }}>
               <StatCard icon={Users} color="#3b82f6" label="Submissions" value={submissions.length} />
               <StatCard icon={BookOpen} color="#8b5cf6" label="Rubric" value={rubric ? `${rubric.max_marks} pts` : 'Not set'} />
-              <StatCard icon={BarChart3} color="#10b981" label="Graded" value={examSummary?.total_grades ?? 0} />
+              <StatCard icon={BarChart3} color="#10b981" label="Graded" value={`${submissions.length - ungraded.length} / ${submissions.length}`} />
               <StatCard icon={Clock} color="#f59e0b" label="Avg Score" value={
-                examSummary?.average_marks ? `${Math.round(examSummary.average_marks)}` : '—'
+                hasGrades ? `${Math.round(examSummary.average_percentage)}%` : '—'
               } />
             </div>
 
@@ -340,9 +378,15 @@ export default function GradeExport() {
                         </p>
                         <p style={{ fontSize: 11, color: '#475569', marginTop: 2 }}>
                           {formatDate(sub.created_at)}
+                          {jobs[sub.id]?.status === 'running' && ` · ${jobs[sub.id].progress}%`}
                         </p>
+                        {getStatus(sub) === 'failed' && (
+                          <p style={{ fontSize: 12, color: '#fca5a5', marginTop: 4, overflowWrap: 'anywhere' }}>
+                            {jobs[sub.id].error}
+                          </p>
+                        )}
                       </div>
-                      {getStatusBadge(sub.status)}
+                      {getStatusBadge(getStatus(sub))}
                     </div>
                   ))}
                 </div>
@@ -350,7 +394,7 @@ export default function GradeExport() {
             </div>
 
             {/* Grading Status / Pipeline Info */}
-            {!hasGrades && submissions.length > 0 && (
+            {ungraded.length > 0 && (
               <div style={{
                 padding: '20px 24px', borderRadius: 14,
                 background: 'rgba(245,158,11,0.06)', border: '1px solid rgba(245,158,11,0.15)',
@@ -365,18 +409,18 @@ export default function GradeExport() {
                 </div>
                 <div>
                   <p style={{ fontSize: 15, fontWeight: 700, color: '#fcd34d', marginBottom: 6 }}>
-                    AI Grading Not Yet Complete
+                    {isGrading ? 'AI Grading in Progress' : 'AI Grading Not Yet Complete'}
                   </p>
                   <p style={{ fontSize: 13, color: '#94a3b8', lineHeight: 1.6, marginBottom: 12 }}>
-                    Your {submissions.length} submission{submissions.length > 1 ? 's are' : ' is'} uploaded,
-                    but the AI grading pipeline hasn't processed them yet. The pipeline requires:
+                    {isGrading
+                      ? 'This page updates by itself. On a free LLM plan it can take a while, because only a few answers are graded per minute.'
+                      : `${ungraded.length} of ${submissions.length} submissions still need to be graded. Grading needs:`}
                   </p>
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                     {[
                       { done: rubric !== null, text: 'Rubric configured' },
                       { done: ocrRunning, text: 'OCR service running (port 8001)' },
-                      { done: llmConfigured, text: 'LLM API key configured (OpenAI / Anthropic / xAI)' },
-                      { done: pipelineTriggered, text: 'Pipeline triggered for each submission' },
+                      { done: llmConfigured, text: 'LLM API key configured (Groq, free, or Anthropic)' },
                     ].map((item, i) => (
                       <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                         {item.done
@@ -390,15 +434,15 @@ export default function GradeExport() {
 
                   <button
                     onClick={handleTriggerPipeline}
-                    disabled={isTriggering || !(ocrRunning && llmConfigured && rubric !== null)}
+                    disabled={isTriggering || !canGrade}
                     className="btn btn-primary"
                     style={{
                       marginTop: 20,
                       display: 'inline-flex',
                       alignItems: 'center',
                       gap: 8,
-                      opacity: (ocrRunning && llmConfigured && rubric !== null) ? 1 : 0.5,
-                      cursor: (ocrRunning && llmConfigured && rubric !== null) ? 'pointer' : 'not-allowed',
+                      opacity: canGrade ? 1 : 0.5,
+                      cursor: canGrade ? 'pointer' : 'not-allowed',
                     }}
                   >
                     {isTriggering ? (
@@ -406,7 +450,7 @@ export default function GradeExport() {
                     ) : (
                       <Cpu size={15} />
                     )}
-                    {isTriggering ? 'Triggering AI Grading...' : 'Trigger AI Grading Now'}
+                    {isTriggering ? 'Starting AI Grading…' : waiting.length > 0 ? `Start AI Grading (${waiting.length})` : 'AI Grading Started'}
                   </button>
                 </div>
               </div>
@@ -451,7 +495,7 @@ export default function GradeExport() {
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
                       <ToggleSwitch checked={includeJustification} onChange={setIncludeJustification} label="AI Grade Justifications" />
                       <div style={{ height: 1, background: 'rgba(255,255,255,0.05)' }} />
-                      <ToggleSwitch checked={includePlagiarism} onChange={setIncludePlagiarism} label="Plagiarism Scores" />
+                      <ToggleSwitch checked={includePlagiarism} onChange={setIncludePlagiarism} label="Plagiarism Flags" />
                     </div>
                   </div>
                 </div>
@@ -467,7 +511,7 @@ export default function GradeExport() {
                       </div>
                       <div>
                         <p style={{ fontSize: 11, color: '#475569', marginBottom: 4, fontWeight: 600, letterSpacing: '0.04em', textTransform: 'uppercase' }}>Grades</p>
-                        <p style={{ fontSize: 14, color: '#e2e8f0', fontWeight: 500 }}>{examSummary?.total_grades ?? 0} graded</p>
+                        <p style={{ fontSize: 14, color: '#e2e8f0', fontWeight: 500 }}>{examSummary?.total_grades ?? 0} answers graded</p>
                       </div>
                       <div>
                         <p style={{ fontSize: 11, color: '#475569', marginBottom: 4, fontWeight: 600, letterSpacing: '0.04em', textTransform: 'uppercase' }}>Format</p>
@@ -499,6 +543,8 @@ export default function GradeExport() {
                 </div>
               </div>
             )}
+
+            {hasGrades && <AccuracyCheck key={selectedExamId} examId={selectedExamId} />}
 
             {/* No grades + no submissions */}
             {!hasGrades && submissions.length === 0 && (

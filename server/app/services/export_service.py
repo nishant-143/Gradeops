@@ -57,7 +57,7 @@ class ExportService:
                     "awarded_marks": grade.awarded_marks or 0,
                     "max_marks": grade.max_marks,
                     "percentage": (
-                        grade.awarded_marks / grade.max_marks * 100 
+                        (grade.awarded_marks or 0) / grade.max_marks * 100
                         if grade.max_marks > 0 else 0
                     ),
                     "justification": grade.justification,
@@ -153,6 +153,7 @@ class ExportService:
                 }
             
             marks = [g.awarded_marks for g in grades if g.awarded_marks is not None]
+            possible = sum(g.max_marks for g in grades if g.awarded_marks is not None)
             confidence_scores = [g.confidence_score for g in grades]
             plagiarism_count = sum(1 for g in grades if g.plagiarism_flag)
             
@@ -162,9 +163,9 @@ class ExportService:
                 "max_marks": rubric.max_marks if rubric else 0,
                 "total_grades": len(grades),
                 "average_marks": sum(marks) / len(marks) if marks else 0,
+                # Answers can have different maximum marks, so compare the totals.
                 "average_percentage": (
-                    (sum(marks) / (len(marks) * (rubric.max_marks or 100)) * 100)
-                    if marks and rubric else 0
+                    sum(marks) / possible * 100 if possible else 0
                 ),
                 "average_confidence": (
                     sum(confidence_scores) / len(confidence_scores) 

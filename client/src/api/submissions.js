@@ -16,6 +16,7 @@ export const submissionsAPI = {
 
     const response = await apiClient.post('/api/submissions', formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
+      timeout: 5 * 60 * 1000, // large scans need longer than other requests
     })
     return response.data
   },
@@ -23,9 +24,9 @@ export const submissionsAPI = {
   /**
    * List submissions for an exam
    */
-  listSubmissions: async (examId, limit = 20, offset = 0) => {
+  listSubmissions: async (examId) => {
     const response = await apiClient.get('/api/submissions', {
-      params: { exam_id: examId, limit, offset },
+      params: { exam_id: examId },
     })
     return response.data
   },

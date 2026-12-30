@@ -76,16 +76,39 @@ export const useGradeStore = create((set, get) => ({
     }));
   },
 
-  removeFromQueue: (gradeId) => {
+  // Numbers from the server for the whole exam, not only the loaded part
+  setStats: (stats) => {
+    set({
+      totalGrades: stats.total_grades || 0,
+      totalPending: stats.pending_review || 0,
+      totalApproved: stats.approved || 0,
+      totalOverridden: stats.overridden || 0,
+    });
+  },
+
+  // Show the new marks of an answer that was graded again
+  replaceInQueue: (item) => {
+    set((state) => ({
+      gradeQueue: state.gradeQueue.map((g) => (g.id === item.id ? item : g)),
+      currentGrade: state.currentGrade?.id === item.id ? item : state.currentGrade,
+    }));
+  },
+
+  // Take a finished grade out of the queue. The one after it becomes current.
+  markReviewed: (gradeId, status) => {
     set((state) => {
-      const newQueue = state.gradeQueue.filter((g) => g.id !== gradeId);
+      const position = state.gradeQueue.findIndex((g) => g.id === gradeId);
+      if (position === -1) return {};
+      const gradeQueue = state.gradeQueue.filter((g) => g.id !== gradeId);
+      const shifted = position < state.currentIndex ? state.currentIndex - 1 : state.currentIndex;
+      const currentIndex = Math.max(0, Math.min(shifted, gradeQueue.length - 1));
       return {
-        gradeQueue: newQueue,
-        currentGrade: newQueue.length > state.currentIndex
-          ? newQueue[state.currentIndex]
-          : newQueue.length > 0
-          ? newQueue[newQueue.length - 1]
-          : null,
+        gradeQueue,
+        currentIndex,
+        currentGrade: gradeQueue[currentIndex] || null,
+        totalPending: Math.max(0, state.totalPending - 1),
+        totalApproved: state.totalApproved + (status === 'approved' ? 1 : 0),
+        totalOverridden: state.totalOverridden + (status === 'overridden' ? 1 : 0),
       };
     });
   },

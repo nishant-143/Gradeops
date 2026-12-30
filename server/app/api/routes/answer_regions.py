@@ -11,9 +11,10 @@ Endpoints:
 
 import logging
 from uuid import UUID
-from fastapi import APIRouter, Depends, HTTPException, status, Query
+from fastapi import APIRouter, Depends, HTTPException, status, Query, Body
 from sqlalchemy.orm import Session
 
+from app.core.access import get_region_for, get_submission_for
 from app.core.dependencies import require_role
 from app.core.supabase import get_db_session
 from app.schemas import (
@@ -37,9 +38,9 @@ router = APIRouter(prefix="/api/answer-regions", tags=["answer-regions"])
 )
 def create_answer_region(
     submission_id: str = Query(...),
-    region: AnswerRegionCreate = None,
+    region: AnswerRegionCreate = Body(...),
     db: Session = Depends(get_db_session),
-    _user=Depends(require_role("instructor")),
+    user=Depends(require_role("instructor")),
 ):
     """
     Create a new answer region for a submission.
@@ -53,7 +54,7 @@ def create_answer_region(
         AnswerRegionResponse with created region
     """
     try:
-        submission_uuid = UUID(submission_id)
+        submission_uuid = get_submission_for(db, user, submission_id).id
         db_region = AnswerRegionService.create_answer_region(
             db, submission_uuid, region
         )
@@ -65,6 +66,8 @@ def create_answer_region(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid submission ID format"
         )
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error creating answer region: {str(e)}")
         raise HTTPException(
@@ -80,7 +83,7 @@ def create_answer_region(
 def get_answer_region(
     answer_region_id: str,
     db: Session = Depends(get_db_session),
-    _user=Depends(require_role("instructor", "ta")),
+    user=Depends(require_role("instructor", "ta")),
 ):
     """
     Get answer region details.
@@ -93,7 +96,7 @@ def get_answer_region(
         AnswerRegionResponse with region details
     """
     try:
-        region_uuid = UUID(answer_region_id)
+        region_uuid = get_region_for(db, user, answer_region_id).id
         region = AnswerRegionService.get_answer_region_by_id(db, region_uuid)
         
         if not region:
@@ -129,7 +132,7 @@ def list_answer_regions_for_submission(
     limit: int = Query(100, ge=1, le=500),
     offset: int = Query(0, ge=0),
     db: Session = Depends(get_db_session),
-    _user=Depends(require_role("instructor", "ta")),
+    user=Depends(require_role("instructor", "ta")),
 ):
     """
     List all answer regions for a submission.
@@ -145,7 +148,7 @@ def list_answer_regions_for_submission(
         AnswerRegionListResponse with regions
     """
     try:
-        submission_uuid = UUID(submission_id)
+        submission_uuid = get_submission_for(db, user, submission_id).id
         regions = AnswerRegionService.get_regions_by_submission(
             db, submission_uuid, question_id=question_id
         )
@@ -157,7 +160,8 @@ def list_answer_regions_for_submission(
             regions=[
                 AnswerRegionResponse.model_validate(r) for r in paginated
             ],
-            total=len(regions)
+            total=len(regions),
+            extracted_count=sum(1 for r in regions if r.has_extraction()),
         )
         
     except ValueError:
@@ -165,6 +169,8 @@ def list_answer_regions_for_submission(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid submission ID format"
         )
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error listing answer regions: {str(e)}")
         raise HTTPException(
@@ -181,7 +187,7 @@ def update_answer_region(
     answer_region_id: str,
     update: AnswerRegionUpdate,
     db: Session = Depends(get_db_session),
-    _user=Depends(require_role("instructor")),
+    user=Depends(require_role("instructor")),
 ):
     """
     Update an answer region.
@@ -195,9 +201,9 @@ def update_answer_region(
         Updated AnswerRegionResponse
     """
     try:
-        region_uuid = UUID(answer_region_id)
+        region_uuid = get_region_for(db, user, answer_region_id).id
         region = AnswerRegionService.update_answer_region(
-            db, region_uuid, update
+            db, region_uuid, update, user.id
         )
         
         if not region:
@@ -231,7 +237,7 @@ def update_answer_region(
 def delete_answer_region(
     answer_region_id: str,
     db: Session = Depends(get_db_session),
-    _user=Depends(require_role("instructor")),
+    user=Depends(require_role("instructor")),
 ):
     """
     Delete an answer region.
@@ -241,7 +247,7 @@ def delete_answer_region(
         db: Database session
     """
     try:
-        region_uuid = UUID(answer_region_id)
+        region_uuid = get_region_for(db, user, answer_region_id).id
         deleted = AnswerRegionService.delete_answer_region(db, region_uuid)
         
         if not deleted:

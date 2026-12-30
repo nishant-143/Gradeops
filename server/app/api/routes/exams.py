@@ -16,6 +16,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, status, Query
 from sqlalchemy.orm import Session
 
+from app.core.access import get_exam_for, is_instructor
 from app.core.dependencies import require_role
 from app.core.supabase import get_db_session
 from app.models import Exam, ExamStatus
@@ -24,6 +25,7 @@ from app.schemas import (
     ExamUpdate,
     ExamResponse,
     ExamListResponse,
+    ExamSummaryResponse,
     ErrorResponse,
 )
 from app.services import ExamService
@@ -40,9 +42,8 @@ router = APIRouter(prefix="/api/exams", tags=["exams"])
 )
 def create_exam(
     exam: ExamCreate,
-    instructor_id: str = Query(..., description="Instructor UUID"),
     db: Session = Depends(get_db_session),
-    _user=Depends(require_role("instructor")),
+    user=Depends(require_role("instructor")),
 ):
     """
     Create a new exam.
@@ -51,7 +52,6 @@ def create_exam(
 
     Args:
         exam: ExamCreate schema with title and optional status
-        instructor_id: UUID of the instructor creating the exam
         db: Database session
 
     Returns:
@@ -63,20 +63,8 @@ def create_exam(
         HTTPException 500: If database error occurs
     """
     try:
-        # Validate instructor_id is a valid UUID
-        try:
-            instructor_uuid = UUID(instructor_id)
-        except ValueError:
-            logger.warning(f"Invalid instructor_id format: {instructor_id}")
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid instructor_id format. Must be a valid UUID.",
-            )
-
-        # Create exam
-        db_exam = ExamService.create_exam(db, instructor_uuid, exam)
-
-        logger.info(f"Exam created: {db_exam.id} by instructor {instructor_uuid}")
+        db_exam = ExamService.create_exam(db, user.id, exam)
+        logger.info(f"Exam created: {db_exam.id} by instructor {user.id}")
         return ExamResponse.model_validate(db_exam)
 
     except HTTPException:
@@ -99,7 +87,7 @@ def list_exams(
     limit: int = Query(50, ge=1, le=500),
     offset: int = Query(0, ge=0),
     db: Session = Depends(get_db_session),
-    _user=Depends(require_role("instructor", "ta")),
+    user=Depends(require_role("instructor", "ta")),
 ):
     """
     List exams.
@@ -128,12 +116,21 @@ def list_exams(
                     detail="Invalid instructor_id format",
                 )
                 
+        if is_instructor(user):
+            instructor_uuid = user.id
+
         exams = ExamService.get_exams(
             db, instructor_uuid, status_filter, limit, offset
         )
+        counts = ExamService.get_exam_counts(db, [exam.id for exam in exams])
         return ExamListResponse(
-            exams=[ExamResponse.model_validate(exam) for exam in exams],
-            total=len(exams),
+            exams=[
+                ExamSummaryResponse(
+                    **ExamResponse.model_validate(exam).model_dump(), **counts[exam.id]
+                )
+                for exam in exams
+            ],
+            total=ExamService.count_exams(db, instructor_uuid, status_filter),
         )
 
     except HTTPException:
@@ -153,7 +150,7 @@ def list_exams(
 def get_exam(
     exam_id: str,
     db: Session = Depends(get_db_session),
-    _user=Depends(require_role("instructor", "ta")),
+    user=Depends(require_role("instructor", "ta")),
 ):
     """
     Get exam details.
@@ -166,16 +163,7 @@ def get_exam(
         ExamResponse
     """
     try:
-        exam_uuid = UUID(exam_id)
-        exam = ExamService.get_exam_by_id(db, exam_uuid)
-
-        if not exam:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Exam {exam_id} not found",
-            )
-
-        return ExamResponse.model_validate(exam)
+        return ExamResponse.model_validate(get_exam_for(db, user, exam_id))
 
     except ValueError:
         raise HTTPException(
@@ -200,7 +188,7 @@ def update_exam(
     exam_id: str,
     exam_update: ExamUpdate,
     db: Session = Depends(get_db_session),
-    _user=Depends(require_role("instructor")),
+    user=Depends(require_role("instructor")),
 ):
     """
     Update exam details.
@@ -221,7 +209,7 @@ def update_exam(
         HTTPException 404: If exam not found
     """
     try:
-        exam_uuid = UUID(exam_id)
+        exam_uuid = get_exam_for(db, user, exam_id).id
         exam = ExamService.update_exam(db, exam_uuid, exam_update)
 
         if not exam:
@@ -255,7 +243,7 @@ def update_exam(
 def delete_exam(
     exam_id: str,
     db: Session = Depends(get_db_session),
-    _user=Depends(require_role("instructor")),
+    user=Depends(require_role("instructor")),
 ):
     """
     Delete an exam and all associated data (rubrics, submissions, grades).
@@ -269,7 +257,7 @@ def delete_exam(
         HTTPException 500: If deletion fails
     """
     try:
-        exam_uuid = UUID(exam_id)
+        exam_uuid = get_exam_for(db, user, exam_id).id
         deleted = ExamService.delete_exam(db, exam_uuid)
 
         if not deleted:
@@ -303,7 +291,7 @@ def delete_exam(
 def get_exam_stats(
     exam_id: str,
     db: Session = Depends(get_db_session),
-    _user=Depends(require_role("instructor", "ta")),
+    user=Depends(require_role("instructor", "ta")),
 ):
     """
     Get exam grading statistics.
@@ -324,7 +312,7 @@ def get_exam_stats(
         - plagiarism_flags
     """
     try:
-        exam_uuid = UUID(exam_id)
+        exam_uuid = get_exam_for(db, user, exam_id).id
         stats = ExamService.get_exam_stats(db, exam_uuid)
 
         if not stats:

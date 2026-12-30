@@ -17,7 +17,7 @@ from uuid import UUID
 import jwt
 
 from app.core.config import settings
-from app.core.dependencies import get_current_user as get_authenticated_user
+from app.core.dependencies import get_current_user as get_authenticated_user, require_role
 from app.core.supabase import get_db_session
 from app.models import UserRole
 from app.schemas import (
@@ -154,7 +154,8 @@ def login(
 )
 def list_users(
     role: Optional[str] = None,
-    db: Session = Depends(get_db_session)
+    db: Session = Depends(get_db_session),
+    _user=Depends(require_role("instructor")),
 ):
     """
     List all users, optionally filtered by role.

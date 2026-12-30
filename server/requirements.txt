@@ -15,6 +15,7 @@ sqlalchemy[asyncio]==2.0.23
 alembic==1.12.1
 pgvector
 psycopg[binary]
+psycopg2-binary
 
 # Cloud storage (Supabase)
 supabase>=2.0.0
@@ -25,13 +26,15 @@ python-multipart==0.0.6
 Pillow==10.1.0
 PyPDF2==3.0.1
 pdfplumber==0.10.3
+pypdfium2>=4.30
 
 # LLM and AI
 langgraph>=0.1.0
 langchain>=0.2.0
-groq>=0.9.0
-anthropic>=0.39.0
+groq>=1.0,<2
+anthropic>=1.5,<2
 sentence-transformers
+scikit-learn
 torch
 numpy>=1.0.0,<2.0.0
 

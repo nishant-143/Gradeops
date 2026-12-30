@@ -29,6 +29,7 @@ import logging
 from typing import Optional, Generator
 from contextlib import contextmanager
 
+from fastapi import HTTPException
 from sqlalchemy import create_engine, pool, text
 from sqlalchemy.orm import sessionmaker, Session
 from supabase import create_client, Client
@@ -131,6 +132,10 @@ def get_db_session() -> Generator[Session, None, None]:
     session = SessionLocal()
     try:
         yield session
+    except HTTPException:
+        # A normal answer such as 404 or 401, not a database problem
+        session.rollback()
+        raise
     except Exception as e:
         session.rollback()
         logger.error(f"Database session error: {str(e)}")

@@ -8,7 +8,7 @@ For API validation, use schemas/exam.py
 
 from datetime import datetime
 from enum import Enum
-from sqlalchemy import Column, String, DateTime, func, ForeignKey
+from sqlalchemy import Column, String, DateTime, func, ForeignKey, Text
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
 import uuid
@@ -65,6 +65,12 @@ class Exam(Base):
         String(255),
         nullable=False,
         comment="Exam title/name"
+    )
+
+    description = Column(
+        Text,
+        nullable=True,
+        comment="Optional notes about the exam"
     )
     
     status = Column(

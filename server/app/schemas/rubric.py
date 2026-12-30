@@ -6,7 +6,7 @@ Separate from ORM models (app/models/rubric.py).
 from typing import Optional, List, Dict, Any
 from datetime import datetime
 from uuid import UUID
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 class CriterionBase(BaseModel):
@@ -37,7 +37,13 @@ class RubricBase(BaseModel):
 
 class RubricCreate(RubricBase):
     """Schema for creating a rubric."""
-    pass
+
+    @model_validator(mode="after")
+    def validate_max_marks(self):
+        """The total must match, or percentages in the export are wrong."""
+        if self.max_marks != sum(c.marks for c in self.criteria):
+            raise ValueError("max_marks must equal the sum of the criterion marks")
+        return self
 
 
 class RubricUpdate(BaseModel):

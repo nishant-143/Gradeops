@@ -1,31 +1,42 @@
-version: '3.8'
-
+# Reads the settings from server/.env (copy .env.example)
 services:
   api:
     build: .
     container_name: gradeops-api
     ports:
       - "8000:8000"
+    env_file: .env
     environment:
-      - DEBUG=True
       - HOST=0.0.0.0
       - PORT=8000
-      - SUPABASE_URL=${SUPABASE_URL}
-      - SUPABASE_KEY=${SUPABASE_KEY}
-      - OPENAI_API_KEY=${OPENAI_API_KEY}
-      - DATABASE_URL=${DATABASE_URL}
-      - SECRET_KEY=${SECRET_KEY}
+      - OCR_API_URL=http://ocr:8001
     volumes:
       - .:/app
     depends_on:
-      - db
+      - ocr
     networks:
       - gradeops-network
     command: uvicorn main:app --host 0.0.0.0 --port 8000 --reload
 
+  ocr:
+    build: ../ocr-service
+    container_name: gradeops-ocr
+    ports:
+      - "8001:8001"
+    environment:
+      - OCR_ENGINE=${OCR_ENGINE:-local}
+      - OCR_CLAUDE_MODEL=${OCR_CLAUDE_MODEL:-claude-opus-5-6}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
+    networks:
+      - gradeops-network
+
+  # Optional database for trying things out without the Supabase one:
+  #   docker compose --profile local-db up
+  # with DATABASE_URL=postgresql://gradeops:gradeops_password@db:5432/gradeops
   db:
-    image: postgres:15-alpine
+    image: pgvector/pgvector:pg15
     container_name: gradeops-db
+    profiles: ["local-db"]
     environment:
       - POSTGRES_USER=gradeops
       - POSTGRES_PASSWORD=gradeops_password

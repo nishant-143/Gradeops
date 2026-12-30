@@ -123,7 +123,8 @@ class AnswerRegionService:
     def update_answer_region(
         db: Session, 
         region_id: UUID, 
-        region_update: AnswerRegionUpdate
+        region_update: AnswerRegionUpdate,
+        user_id: Optional[UUID] = None,
     ) -> Optional[AnswerRegion]:
         """
         Update answer region (e.g., add extracted text from OCR).
@@ -145,6 +146,8 @@ class AnswerRegionService:
                 return None
             
             update_data = region_update.model_dump(exclude_unset=True)
+            if "extracted_text" in update_data:
+                region.correct_text(update_data.pop("extracted_text"), user_id)
             for key, value in update_data.items():
                 setattr(region, key, value)
             

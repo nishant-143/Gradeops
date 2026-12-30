@@ -7,24 +7,29 @@ Endpoints:
 - GET /grades/{grade_id} - Get grade details
 - PATCH /grades/{grade_id}/approve - Approve a grade
 - PATCH /grades/{grade_id}/override - Override a grade
+- POST /grades/{grade_id}/regrade - Correct the OCR text and grade again
 - GET /grades/answer-region/{answer_region_id} - Get grades for answer region
 """
 
 import logging
+from typing import Literal, Optional
 from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, status, Query
 from sqlalchemy.orm import Session
 
+from app.core.access import get_exam_for, get_exam_id_of, get_grade_for, get_region_for
 from app.core.dependencies import get_current_user, require_role
 from app.core.supabase import get_db_session
 from app.schemas import (
     GradeResponse,
     GradeApprove,
     GradeOverride,
+    GradeRegrade,
     GradeQueueResponse,
     ErrorResponse,
 )
-from app.services import GradeService
+from app.services import GradeService, PipelineService
+from app.services.grade_service import GradeChangedError
 
 logger = logging.getLogger(__name__)
 
@@ -37,11 +42,11 @@ router = APIRouter(prefix="/api/grades", tags=["grades"])
 )
 def get_grade_queue(
     exam_id: str = Query(...),
-    priority: str = Query(None, description="Filter by priority (high, medium, low)"),
+    priority: Optional[Literal["high", "medium", "low"]] = Query(None, description="Filter by priority"),
     limit: int = Query(50, ge=1, le=500),
     offset: int = Query(0, ge=0),
     db: Session = Depends(get_db_session),
-    _user=Depends(require_role("ta")),
+    user=Depends(require_role("ta")),
 ):
     """
     Get pending grades for TA review.
@@ -60,54 +65,11 @@ def get_grade_queue(
         List of GradeQueueResponse with enriched data
     """
     try:
-        from app.models import AnswerRegion, Submission
-        
-        exam_uuid = UUID(exam_id)
-        grades = GradeService.get_pending_grades(
-            db, exam_uuid, priority=priority, limit=limit, offset=offset
-        )
-        
-        queue_items = []
-        for grade in grades:
-            # Fetch related answer region
-            answer_region = db.query(AnswerRegion).filter(
-                AnswerRegion.id == grade.answer_region_id
-            ).first()
-            
-            # Fetch related submission
-            submission = None
-            if answer_region:
-                submission = db.query(Submission).filter(
-                    Submission.id == answer_region.submission_id
-                ).first()
-            
-            queue_items.append(GradeQueueResponse(
-                grade=GradeResponse.model_validate(grade),
-                student_name=submission.student_name if submission else None,
-                question_id=answer_region.question_id if answer_region else "",
-                image_url=answer_region.image_url if answer_region else "",
-                extracted_text=answer_region.extracted_text if answer_region else None
-            ))
-        
-        return queue_items
-        
-    except ValueError:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid exam ID format"
-        )
-    except Exception as e:
-        logger.error(f"Error getting grade queue: {str(e)}")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to get grade queue"
-        )
-        
-    except ValueError:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid exam ID format"
-        )
+        exam_uuid = get_exam_for(db, user, exam_id).id
+        return GradeService.get_review_queue(db, exam_uuid, priority=priority, limit=limit, offset=offset)
+
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error getting grade queue: {str(e)}")
         raise HTTPException(
@@ -123,7 +85,7 @@ def get_grade_queue(
 def get_exam_grading_stats(
     exam_id: str,
     db: Session = Depends(get_db_session),
-    _user=Depends(require_role("ta", "instructor")),
+    user=Depends(require_role("ta", "instructor")),
 ):
     """
     Get grading statistics for an exam.
@@ -139,7 +101,7 @@ def get_exam_grading_stats(
         Dictionary with statistics
     """
     try:
-        exam_uuid = UUID(exam_id)
+        exam_uuid = get_exam_for(db, user, exam_id).id
         stats = GradeService.get_exam_stats(db, exam_uuid)
         
         return {
@@ -158,6 +120,8 @@ def get_exam_grading_stats(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid exam ID format"
         )
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error getting exam stats: {str(e)}")
         raise HTTPException(
@@ -173,7 +137,7 @@ def get_exam_grading_stats(
 def get_grade(
     grade_id: str,
     db: Session = Depends(get_db_session),
-    _user=Depends(require_role("ta", "instructor")),
+    user=Depends(require_role("ta", "instructor")),
 ):
     """
     Get grade details.
@@ -186,17 +150,8 @@ def get_grade(
         GradeResponse with full grade details
     """
     try:
-        grade_uuid = UUID(grade_id)
-        grade = GradeService.get_grade_by_id(db, grade_uuid)
-        
-        if not grade:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Grade {grade_id} not found"
-            )
-        
-        return GradeResponse.model_validate(grade)
-        
+        return GradeResponse.model_validate(get_grade_for(db, user, grade_id))
+
     except ValueError:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -237,8 +192,8 @@ def approve_grade(
         Updated GradeResponse
     """
     try:
-        grade_uuid = UUID(grade_id)
-        grade = GradeService.approve_grade(db, grade_uuid, approval.feedback, current_user.id)
+        grade_uuid = get_grade_for(db, current_user, grade_id).id
+        grade = GradeService.approve_grade(db, grade_uuid, approval.feedback, current_user.id, seen_marks=approval.awarded_marks)
         
         if not grade:
             raise HTTPException(
@@ -254,6 +209,8 @@ def approve_grade(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid grade ID format"
         )
+    except GradeChangedError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     except HTTPException:
         raise
     except Exception as e:
@@ -290,7 +247,7 @@ def override_grade(
         Updated GradeResponse with new marks
     """
     try:
-        grade_uuid = UUID(grade_id)
+        grade_uuid = get_grade_for(db, current_user, grade_id).id
         grade = GradeService.override_grade(
             db,
             grade_uuid,
@@ -324,6 +281,34 @@ def override_grade(
         )
 
 
+@router.post(
+    "/{grade_id}/regrade",
+    response_model=GradeQueueResponse,
+)
+def regrade_with_corrected_text(
+    grade_id: str,
+    correction: GradeRegrade,
+    db: Session = Depends(get_db_session),
+    user=Depends(require_role("ta")),
+):
+    """
+    Replace a misread OCR text with what the student wrote and let the AI grade it again.
+
+    Only while the grade is pending. Waits for the AI, which can take a minute
+    or more when the free LLM limit is reached. If it fails, nothing changes.
+    """
+    grade = get_grade_for(db, user, grade_id)
+    exam_id = get_exam_id_of(db, grade)
+    try:
+        grade = PipelineService.regrade_with_text(db, grade, correction.extracted_text, user.id)
+    except GradeChangedError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
+    except RuntimeError as e:
+        logger.warning(f"Regrade failed for {grade_id}: {e}")
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(e))
+    return GradeService.build_review_items(db, exam_id, [grade])[0]
+
+
 @router.get(
     "/answer-region/{answer_region_id}",
     response_model=list[GradeResponse],
@@ -331,7 +316,7 @@ def override_grade(
 def get_grades_for_answer_region(
     answer_region_id: str,
     db: Session = Depends(get_db_session),
-    _user=Depends(require_role("ta", "instructor")),
+    user=Depends(require_role("ta", "instructor")),
 ):
     """
     Get all grades for an answer region.
@@ -344,7 +329,7 @@ def get_grades_for_answer_region(
         List of GradeResponse
     """
     try:
-        region_uuid = UUID(answer_region_id)
+        region_uuid = get_region_for(db, user, answer_region_id).id
         grades = GradeService.get_grades_for_answer_region(db, region_uuid)
         
         return [
@@ -357,6 +342,8 @@ def get_grades_for_answer_region(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid answer region ID format"
         )
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error getting grades: {str(e)}")
         raise HTTPException(

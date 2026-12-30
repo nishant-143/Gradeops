@@ -1,14 +1,35 @@
 import React, { useState } from 'react'
-import { ChevronLeft, ChevronRight, ZoomIn, ZoomOut, FileText, AlignLeft } from 'lucide-react'
+import { ChevronLeft, ChevronRight, ZoomIn, ZoomOut, FileText, AlignLeft, Edit3, Loader2, RefreshCw } from 'lucide-react'
+
+function Tab({ icon: Icon, label, active, onClick }) {
+  return (
+    <button
+      onClick={onClick}
+      style={{
+        padding: '7px 16px', borderRadius: 8, border: 'none',
+        cursor: 'pointer', fontFamily: 'Inter, sans-serif',
+        fontSize: 13, fontWeight: 600,
+        display: 'flex', alignItems: 'center', gap: 6,
+        background: active ? 'rgba(99,102,241,0.15)' : 'transparent',
+        color: active ? '#818cf8' : '#475569',
+        transition: 'all 150ms ease',
+      }}
+    >
+      <Icon size={15} />
+      {label}
+    </button>
+  )
+}
 
 /**
  * AnswerImagePane — Shows OCR'd text + cropped answer image side by side
  * Falls back gracefully when no images or OCR text is available
  */
-function AnswerImagePane({ grade }) {
+function AnswerImagePane({ grade, onRegrade, isSaving }) {
+  const [draft, setDraft] = useState(null) // corrected text while it is edited
   const [currentPage, setCurrentPage] = useState(0)
   const [zoom, setZoom] = useState(100)
-  const [activeTab, setActiveTab] = useState('image') // 'image' | 'ocr'
+  const [activeTab, setActiveTab] = useState(grade?.answer_images?.length > 0 ? 'image' : 'ocr') // 'image' | 'ocr'
 
   const hasImages = grade?.answer_images?.length > 0
   const hasOcr    = !!grade?.ocr_text
@@ -33,23 +54,9 @@ function AnswerImagePane({ grade }) {
   const images = grade?.answer_images || []
   const currentImage = images[currentPage]
 
-  const Tab = ({ id, icon: Icon, label }) => (
-    <button
-      onClick={() => setActiveTab(id)}
-      style={{
-        padding: '7px 16px', borderRadius: 8, border: 'none',
-        cursor: 'pointer', fontFamily: 'Inter, sans-serif',
-        fontSize: 13, fontWeight: 600,
-        display: 'flex', alignItems: 'center', gap: 6,
-        background: activeTab === id ? 'rgba(99,102,241,0.15)' : 'transparent',
-        color: activeTab === id ? '#818cf8' : '#475569',
-        transition: 'all 150ms ease',
-      }}
-    >
-      <Icon size={15} />
-      {label}
-    </button>
-  )
+  const saveDraft = async () => {
+    if (await onRegrade(draft.trim())) setDraft(null)
+  }
 
   return (
     <div style={{
@@ -69,8 +76,8 @@ function AnswerImagePane({ grade }) {
       }}>
         {/* Tabs */}
         <div style={{ display: 'flex', gap: 2 }}>
-          {hasImages && <Tab id="image" icon={FileText} label="Answer Image" />}
-          {hasOcr    && <Tab id="ocr"   icon={AlignLeft} label="OCR Text" />}
+          {hasImages && <Tab icon={FileText} label="Answer Image" active={activeTab === 'image'} onClick={() => setActiveTab('image')} />}
+          <Tab icon={AlignLeft} label="OCR Text" active={activeTab === 'ocr'} onClick={() => setActiveTab('ocr')} />
         </div>
 
         {/* Zoom controls (image only) */}
@@ -112,7 +119,7 @@ function AnswerImagePane({ grade }) {
         {/* Image view */}
         {activeTab === 'image' && (
           <div style={{
-            minHeight: 420, display: 'flex', alignItems: 'center', justifyContent: 'center',
+            minHeight: 420, display: 'flex', alignItems: 'flex-start', justifyContent: zoom > 100 ? 'flex-start' : 'center',
             background: 'rgba(0,0,0,0.2)', padding: 16,
           }}>
             {currentImage ? (
@@ -120,10 +127,8 @@ function AnswerImagePane({ grade }) {
                 src={currentImage}
                 alt={`Answer page ${currentPage + 1}`}
                 style={{
-                  maxWidth: '100%', borderRadius: 8,
-                  transform: `scale(${zoom / 100})`,
-                  transformOrigin: 'center top',
-                  transition: 'transform 200ms ease',
+                  width: `${zoom}%`, maxWidth: 'none', borderRadius: 8,
+                  transition: 'width 200ms ease',
                   boxShadow: '0 4px 24px rgba(0,0,0,0.4)',
                 }}
               />
@@ -145,21 +150,68 @@ function AnswerImagePane({ grade }) {
               display: 'inline-flex', alignItems: 'center', gap: 6,
             }}>
               <AlignLeft size={12} color="#60a5fa" />
-              <p style={{ fontSize: 11, color: '#60a5fa', fontWeight: 600 }}>Extracted by Qwen-VL OCR</p>
+              <p style={{ fontSize: 11, color: '#60a5fa', fontWeight: 600 }}>
+                {grade.text_corrected ? 'Corrected by a person' : 'Read by OCR'}
+                {typeof grade.ocr_confidence === 'number' && `, ${Math.round(grade.ocr_confidence * 100)}% sure`}
+              </p>
             </div>
-            <pre style={{
-              fontFamily: 'Inter, monospace',
-              fontSize: 13, lineHeight: 1.8,
-              color: '#94a3b8',
-              whiteSpace: 'pre-wrap', wordBreak: 'break-word',
-              background: 'rgba(255,255,255,0.02)',
-              border: '1px solid rgba(255,255,255,0.05)',
-              borderRadius: 10,
-              padding: '14px 16px',
-              margin: 0,
-            }}>
-              {grade.ocr_text || 'No OCR text available.'}
-            </pre>
+            {draft === null ? (
+              <>
+                <pre style={{
+                  fontFamily: 'Inter, monospace',
+                  fontSize: 13, lineHeight: 1.8,
+                  color: '#94a3b8',
+                  whiteSpace: 'pre-wrap', wordBreak: 'break-word',
+                  background: 'rgba(255,255,255,0.02)',
+                  border: '1px solid rgba(255,255,255,0.05)',
+                  borderRadius: 10,
+                  padding: '14px 16px',
+                  margin: 0,
+                }}>
+                  {grade.ocr_text || 'No OCR text available.'}
+                </pre>
+                <button
+                  onClick={() => setDraft(grade.ocr_text || '')}
+                  disabled={isSaving}
+                  className="btn btn-ghost"
+                  style={{ marginTop: 14 }}
+                >
+                  <Edit3 size={15} /> Correct Text and Regrade
+                </button>
+              </>
+            ) : (
+              <>
+                {/* The picture stays visible while typing */}
+                {images.map((image, i) => (
+                  <img key={image} src={image} alt={`Answer page ${i + 1}`} style={{ width: '100%', borderRadius: 8, marginBottom: 12 }} />
+                ))}
+                <label className="label" htmlFor="corrected-text">What the student wrote</label>
+                <textarea
+                  id="corrected-text"
+                  className="input textarea"
+                  value={draft}
+                  onChange={e => setDraft(e.target.value)}
+                  disabled={isSaving}
+                  maxLength={50000}
+                  rows={Math.min(16, Math.max(6, draft.split('\n').length + 1))}
+                />
+                <p style={{ fontSize: 12, color: '#64748b', margin: '8px 0 12px', lineHeight: 1.5 }}>
+                  Only fix what was misread. Keep the student&apos;s own mistakes, because they count for the marks.
+                </p>
+                <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+                  <button
+                    onClick={saveDraft}
+                    disabled={isSaving || !draft.trim() || draft.trim() === (grade.ocr_text || '').trim()}
+                    className="btn btn-primary"
+                  >
+                    {isSaving
+                      ? <><Loader2 size={15} style={{ animation: 'spinSlow 0.8s linear infinite' }} /> Grading again…</>
+                      : <><RefreshCw size={15} /> Save and Regrade</>}
+                  </button>
+                  <button onClick={() => setDraft(null)} disabled={isSaving} className="btn btn-ghost">Cancel</button>
+                </div>
+              </>
+            )}
           </div>
         )}
       </div>

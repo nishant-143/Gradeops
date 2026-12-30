@@ -4,12 +4,13 @@ import { Mail, Lock, Eye, EyeOff, GraduationCap, Loader2, CheckCircle } from 'lu
 import { useAuthStore } from '../store/authStore'
 import { authAPI } from '../api'
 import { useToast } from '../hooks'
+import { errorMessage } from '../utils/errors'
 
 const FEATURES = [
   'AI-powered OCR extracts handwritten answers',
   'LangGraph pipeline grades with rubric precision',
   'TA review queue for approval or override',
-  'One-click CSV / PDF grade export',
+  'One-click CSV / JSON grade export',
 ]
 
 const inputBase = {
@@ -62,7 +63,7 @@ export default function Login() {
       toast.success(`Welcome back, ${user.email}!`)
       setTimeout(() => navigate(user.role === 'instructor' ? '/dashboard' : '/review'), 500)
     } catch (err) {
-      toast.error(err.response?.data?.detail || 'Login failed')
+      toast.error(errorMessage(err, 'Login failed'))
     } finally { setIsLoading(false); setLoading(false) }
   }
 
@@ -77,7 +78,7 @@ export default function Login() {
       toast.success('Account created! Welcome to GradeOps.')
       setTimeout(() => navigate(role === 'instructor' ? '/dashboard' : '/review'), 500)
     } catch (err) {
-      toast.error(err.response?.data?.detail || 'Registration failed')
+      toast.error(errorMessage(err, 'Registration failed'))
     } finally { setIsLoading(false); setLoading(false) }
   }
 

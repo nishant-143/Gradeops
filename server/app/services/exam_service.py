@@ -42,6 +42,7 @@ class ExamService:
             db_exam = Exam(
                 instructor_id=instructor_id,
                 title=exam.title,
+                description=exam.description,
                 status=status_value
             )
             db.add(db_exam)
@@ -106,6 +107,43 @@ class ExamService:
             raise
     
     @staticmethod
+    def count_exams(db: Session, instructor_id: Optional[UUID] = None, status: Optional[str] = None) -> int:
+        """Number of exams that match the filters, over all pages."""
+        query = db.query(func.count(Exam.id))
+        if instructor_id:
+            query = query.filter(Exam.instructor_id == instructor_id)
+        if status:
+            query = query.filter(Exam.status == status)
+        return query.scalar() or 0
+
+    @staticmethod
+    def get_exam_counts(db: Session, exam_ids: List[UUID]) -> dict:
+        """Submissions, graded submissions and grades waiting for a TA, per exam."""
+        counts = {
+            exam_id: {"submission_count": 0, "graded_count": 0, "pending_review_count": 0}
+            for exam_id in exam_ids
+        }
+        submissions = (
+            db.query(Submission.exam_id, Submission.status, func.count(Submission.id))
+            .filter(Submission.exam_id.in_(exam_ids))
+            .group_by(Submission.exam_id, Submission.status)
+        )
+        for exam_id, status, number in submissions:
+            counts[exam_id]["submission_count"] += number
+            if status == "graded":
+                counts[exam_id]["graded_count"] += number
+        pending = (
+            db.query(Submission.exam_id, func.count(Grade.id))
+            .join(AnswerRegion, AnswerRegion.submission_id == Submission.id)
+            .join(Grade, Grade.answer_region_id == AnswerRegion.id)
+            .filter(Submission.exam_id.in_(exam_ids), Grade.ta_status == "pending")
+            .group_by(Submission.exam_id)
+        )
+        for exam_id, number in pending:
+            counts[exam_id]["pending_review_count"] = number
+        return counts
+
+    @staticmethod
     def update_exam(db: Session, exam_id: UUID, exam_update: ExamUpdate) -> Optional[Exam]:
         """
         Update exam information.
@@ -124,7 +162,8 @@ class ExamService:
                 logger.warning(f"Exam not found: {exam_id}")
                 return None
             
-            update_data = exam_update.model_dump(exclude_unset=True)
+            # mode="json" turns the status enum into the text the database expects
+            update_data = exam_update.model_dump(exclude_unset=True, mode="json")
             for key, value in update_data.items():
                 setattr(exam, key, value)
             
@@ -137,7 +176,6 @@ class ExamService:
             logger.error(f"Error updating exam: {str(e)}")
             raise
     
-    @staticmethod
     @staticmethod
     def update_exam_status(
         db: Session, 
@@ -232,7 +270,7 @@ class ExamService:
                 Submission, Submission.id == AnswerRegion.submission_id
             ).filter(
                 Submission.exam_id == exam_id,
-                Grade.ta_status == "approved"
+                Grade.ta_status.in_(["approved", "overridden"])
             ).scalar() or 0
             
             return {

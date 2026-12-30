@@ -43,8 +43,8 @@ GradeOps is a full-stack web application that lets instructors upload exam PDFs,
                         │  │ LangGraph      │  │
                         │  │ Grading        │  │     ┌─────────────────┐
                         │  │ Pipeline       │──┼────▶│  LLM Provider   │
-                        │  └────────────────┘  │     │  OpenAI /       │
-                        │                      │     │  Anthropic / xAI│
+                        │  └────────────────┘  │     │  Groq (free) /  │
+                        │                      │     │  Claude         │
                         └──────────────────────┘     └─────────────────┘
                                    │
                                    ▼
@@ -60,12 +60,15 @@ GradeOps is a full-stack web application that lets instructors upload exam PDFs,
 
 - **Exam management** — upload exam PDFs and organise by course
 - **Rubric builder** — define question-level criteria and maximum marks
-- **Answer region mapping** — identify which regions of a page correspond to each question
+- **Answer splitting** — reads the uploaded PDF and cuts it into one answer per question when the answers are numbered like the rubric (`Q1`, `Q2`, …); otherwise the whole paper is graded as one answer
 - **AI grading pipeline** — LangGraph graph that preprocesses, grades, scores confidence, justifies, and checks for plagiarism
-- **Multi-provider LLM support** — routes between OpenAI (GPT-4o), Anthropic (Claude), and xAI (Grok) with automatic fallback
+- **Handwriting OCR** — free engine that runs on your own machine, or optionally Claude
+- **Multi-provider LLM support** — Groq (free plan) by default, with Anthropic (Claude) as an optional paid fallback
 - **TA review queue** — approve or override AI grades with keyboard shortcuts and inline image preview
 - **Plagiarism detection** — semantic similarity check using vector embeddings (pgvector)
-- **Grade export** — bulk CSV/spreadsheet export of finalised grades
+- **Text correction** — TAs can fix what the OCR misread and have the AI grade the answer again
+- **Accuracy check** — compare the AI's marks with a teacher's blind marks (export page)
+- **Grade export** — bulk CSV export of all grades with their review status
 - **Role-based access control** — Instructor and TA roles with protected routes
 - **Dark mode** — full UI dark mode support
 
@@ -77,11 +80,11 @@ GradeOps is a full-stack web application that lets instructors upload exam PDFs,
 |-------|-----------|
 | Frontend | React 19, Vite, Tailwind CSS 4, Zustand, TanStack Query, React Router 7 |
 | Backend | FastAPI, SQLAlchemy 2, LangGraph, LangChain |
-| LLM | OpenAI GPT-4o · Anthropic Claude · xAI Grok (configurable + fallback) |
+| LLM | Groq `openai/gpt-oss-120b` (default) · Anthropic Claude (optional) |
 | Database | PostgreSQL via Supabase (with pgvector extension) |
 | Storage | Supabase Storage (exam PDFs + answer images) |
 | Auth | JWT (PyJWT + bcrypt) |
-| OCR | Standalone FastAPI microservice (pluggable model) |
+| OCR | Standalone FastAPI microservice: PP-OCRv6 through RapidOCR (default) or Claude (optional) |
 | Containerisation | Docker + Docker Compose |
 
 ---
@@ -127,11 +130,12 @@ gradeOps-new/
 │
 ├── ocr-service/                # Standalone OCR microservice
 │   ├── app.py                  # FastAPI app (POST /infer)
-│   ├── inference.py            # OCR model wrapper
+│   ├── inference.py            # PP-OCRv6 engine, chooses the engine
+│   ├── claude_engine.py        # Optional Claude engine
 │   └── requirements.txt
 │
 └── supabase/
-    ├── migrations/             # Ordered SQL migrations (001–010)
+    ├── migrations/             # Ordered SQL migrations (001–012)
     └── seed.sql
 ```
 
@@ -153,46 +157,30 @@ gradeOps-new/
 
 ### Environment Variables
 
-Create a `.env` file in `server/` based on the following:
-
-```env
-# Application
-DEBUG=False
-HOST=0.0.0.0
-PORT=8000
-
-# Database
-DATABASE_URL=postgresql+psycopg2://user:password@host:5432/dbname
-
-# Supabase
-SUPABASE_URL=https://your-project.supabase.co
-SUPABASE_KEY=your-service-role-key
-SUPABASE_ANON_KEY=your-anon-key
-SUPABASE_JWT_SECRET=your-jwt-secret
-
-# LLM (at least one provider required)
-LLM_PROVIDER=openai                   # primary provider
-LLM_FALLBACK_ORDER=anthropic,openai,xai
-
-OPENAI_API_KEY=sk-...
-OPENAI_MODEL=gpt-4o
-
-ANTHROPIC_API_KEY=sk-ant-...
-ANTHROPIC_MODEL=claude-3-5-sonnet-latest
-
-XAI_API_KEY=xai-...
-XAI_MODEL=grok-2-latest
-
-# OCR Microservice
-OCR_API_URL=http://localhost:8001
-
-# Security
-SECRET_KEY=change-this-in-production
-ACCESS_TOKEN_EXPIRE_MINUTES=30
-
-# Plagiarism
-PLAGIARISM_THRESHOLD=0.85
+```bash
+cd server
+cp .env.example .env
 ```
+
+Then fill in `.env`; every setting is explained there. You need:
+
+| Setting | What it is |
+|---|---|
+| `DATABASE_URL` | Postgres connection string of the Supabase project |
+| `SUPABASE_URL`, `SUPABASE_KEY` | Project address and **service role** key |
+| `SECRET_KEY` | Long random text that signs the logins |
+| `GROQ_API_KEY` | Free key from [console.groq.com](https://console.groq.com) for the grading |
+
+Groq's free plan limits requests and tokens per minute and per day. When a minute limit is reached the pipeline waits; when the daily limit is reached the job fails with a message and can be started again later.
+
+**Set up the database and storage** (also after every update that adds a migration, it is safe to repeat):
+
+```bash
+python setup_db.py          # runs supabase/migrations/*.sql in order
+python create_buckets.py    # creates the two storage buckets
+```
+
+These need the Python packages from "Running Locally" below.
 
 ---
 
@@ -200,10 +188,10 @@ PLAGIARISM_THRESHOLD=0.85
 
 ```bash
 cd server
-docker-compose up --build
+docker compose up --build
 ```
 
-The API will be available at `http://localhost:8000`. Interactive docs at `http://localhost:8000/docs`.
+This starts the API and the OCR service. The API will be available at `http://localhost:8000`. Interactive docs at `http://localhost:8000/docs`.
 
 ---
 
@@ -234,10 +222,10 @@ The client will start on `http://localhost:5173`.
 ```bash
 cd ocr-service
 pip install -r requirements.txt
-uvicorn app:app --port 8001 --reload
+uvicorn app:app --port 8001
 ```
 
-Set `OCR_MOCK_MODE=false` once the real OCR model is wired into `inference.py`.
+The first grading run also downloads the small embedding model for the plagiarism check.
 
 ---
 
@@ -253,12 +241,14 @@ preprocess → grade → confidence ──(needs re-eval?)──▶ grade (loop)
 
 | Node | Responsibility |
 |------|---------------|
-| `preprocessor` | Fetches answer image from storage, calls OCR service |
-| `grader` | Sends extracted text + rubric to LLM, returns awarded marks |
+| `preprocessor` | Cleans the OCR text; sends unreadable or doubtful answers to manual review |
+| `grader` | Sends the answer and its rubric criteria to the LLM; marks are limited to the rubric |
 | `confidence` | Evaluates LLM confidence; triggers re-evaluation if below threshold |
 | `justifier` | Generates a human-readable justification for the awarded marks |
 | `plagiarism` | Computes semantic embedding similarity against other submissions |
-| `output` | Persists the grade record to the database |
+| `output` | Final confidence: the lower one of LLM and OCR |
+
+Before the graph runs, the worker downloads the PDF, reads each page with the OCR service and stores one answer per question. Afterwards it saves the grades.
 
 Jobs are polled from a `pipeline_jobs` table every 1.5 seconds.
 
@@ -270,21 +260,22 @@ Interactive Swagger docs are available at `/docs` when the server is running.
 
 | Resource | Base Path |
 |----------|-----------|
-| Auth | `/auth` |
-| Exams | `/exams` |
-| Rubrics | `/rubrics` |
-| Submissions | `/submissions` |
-| Answer Regions | `/answer-regions` |
-| Grades | `/grades` |
-| Pipeline | `/pipeline` |
-| Export | `/export` |
+| Auth | `/api/auth` |
+| Exams | `/api/exams` |
+| Rubrics | `/api/rubrics` |
+| Submissions | `/api/submissions` |
+| Answer Regions | `/api/answer-regions` |
+| Grades | `/api/grades` |
+| Pipeline | `/api/pipeline` |
+| Export | `/api/export` |
+| Accuracy | `/api/accuracy` |
 | Health | `/health` |
 
 ---
 
 ## Database Migrations
 
-Migrations are plain SQL files in `supabase/migrations/` and should be run in numbered order against your Supabase project (via the Supabase dashboard SQL editor or the Supabase CLI).
+Migrations are plain SQL files in `supabase/migrations/` and are run in numbered order by `python setup_db.py` (or paste them into the Supabase SQL editor).
 
 ```
 001_pgvector.sql            — Enable pgvector extension
@@ -297,32 +288,32 @@ Migrations are plain SQL files in `supabase/migrations/` and should be run in nu
 008_pipeline_jobs_and_grade_audit.sql
 009_fix_users_rls.sql
 010_add_password_hash_to_users.sql
+011_ocr_confidence_and_access.sql — OCR confidence, exam description, closes the users table to the public API
+012_text_correction.sql — keeps the first OCR text when a TA corrects it
 ```
+
+---
+
+## Checking the Accuracy
+
+1. Grade an exam, then open **Export Grades** and download the marking sheet (CSV).
+2. A teacher fills in `teacher_marks` from the original papers. The AI's marks are left out of the sheet on purpose, so they do not influence the teacher. Rows can stay empty, but mark at least 30 answers, picked at random.
+3. Upload the sheet. The page shows how often the AI gave the same mark or was within one mark, the average difference, whether it is stricter or more generous, and the answers that differ most.
+
+The comparison uses the marks the AI gave before any TA override. Answers that went to a TA without AI marks are not included. Nothing from the sheet is stored.
 
 ---
 
 ## OCR Service
 
-The OCR microservice is a separate FastAPI app that the backend calls during the preprocessing pipeline node.
+The OCR microservice is a separate FastAPI app on port `8001`. It has two engines:
 
-**Endpoint:** `POST /infer`
+| Engine | Setting | Cost |
+|---|---|---|
+| PP-OCRv6 (default) | `OCR_ENGINE=local` | Free, runs on the CPU, pages stay on your machine |
+| Claude (optional) | `OCR_ENGINE=claude` + `ANTHROPIC_API_KEY` | Billed per page, pages are sent to Anthropic |
 
-```json
-// Request
-{
-  "image": "<base64-encoded image>",
-  "question_id": "Q1"
-}
-
-// Response
-{
-  "extracted_text": "Student's handwritten answer...",
-  "confidence": 0.87,
-  "question_id": "Q1"
-}
-```
-
-Plug your own OCR model into `ocr-service/inference.py`. The service runs on port `8001` by default and is health-checked by the main API on startup.
+If Claude cannot be used, the service falls back to the local engine. See [ocr-service/README.md](ocr-service/README.md) for the endpoint, all settings and measured accuracy.
 
 ---
 

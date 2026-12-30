@@ -124,10 +124,12 @@ class RubricService:
                 return None
             
             if rubric_update.criteria:
+                ids = [c.id for c in rubric_update.criteria]
+                if len(ids) != len(set(ids)):
+                    raise ValueError("Criterion IDs must be unique")
                 rubric.criteria = [c.model_dump() for c in rubric_update.criteria]
+                rubric.max_marks = sum(c.marks for c in rubric_update.criteria)
             
-            if rubric_update.max_marks is not None:
-                rubric.max_marks = rubric_update.max_marks
             
             db.commit()
             db.refresh(rubric)

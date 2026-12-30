@@ -1,7 +1,7 @@
 import apiClient from './client';
 
 export const pipelineAPI = {
-  getHistory: async (examId, limit = 50, offset = 0) => {
+  getHistory: async (examId, limit = 500, offset = 0) => {
     try {
       const response = await apiClient.get(`/api/pipeline/history/${examId}`, {
         params: { limit, offset }

@@ -15,10 +15,16 @@ from uuid import UUID
 from sqlalchemy.orm import Session
 from sqlalchemy import func, and_
 
-from app.models import Grade, TAStatus, AnswerRegion, Submission, Exam
-from app.schemas import GradeCreate, GradeUpdate
+from app.models import Grade, TAStatus, AnswerRegion, Submission, Rubric
+from app.pipeline.rubric import criteria_for_region
+from app.schemas import GradeCreate, GradeQueueResponse, GradeResponse
+from app.services.storage_service import StorageService
 
 logger = logging.getLogger(__name__)
+
+
+class GradeChangedError(Exception):
+    """The grade is not in the state the TA saw."""
 
 
 class GradeService:
@@ -52,7 +58,7 @@ class GradeService:
                 Grade.answer_region_id == grade.answer_region_id
             ).first()
             if existing:
-                raise ValueError(f"Grade already exists for this answer region")
+                raise ValueError("Grade already exists for this answer region")
             
             db_grade = Grade(
                 answer_region_id=grade.answer_region_id,
@@ -201,6 +207,51 @@ class GradeService:
             raise
     
     @staticmethod
+    def get_review_queue(
+        db: Session,
+        exam_id: UUID,
+        priority: Optional[str] = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> List[GradeQueueResponse]:
+        """Pending grades with everything the review page shows next to them."""
+        grades = GradeService.get_pending_grades(db, exam_id, priority=priority, limit=limit, offset=offset)
+        return GradeService.build_review_items(db, exam_id, grades)
+
+    @staticmethod
+    def build_review_items(db: Session, exam_id: UUID, grades: List[Grade]) -> List[GradeQueueResponse]:
+        regions = {
+            region.id: region
+            for region in db.query(AnswerRegion).filter(AnswerRegion.id.in_([g.answer_region_id for g in grades]))
+        }
+        students = {
+            str(submission_id): name or "Unnamed student"
+            for submission_id, name in db.query(Submission.id, Submission.student_name).filter(
+                Submission.exam_id == exam_id
+            )
+        }
+        links = StorageService.sign_urls(region.image_url for region in regions.values())
+        rubric = db.query(Rubric).filter(Rubric.exam_id == exam_id).first()
+        criteria = rubric.get_criteria() if rubric else []
+
+        queue = []
+        for grade in grades:
+            region = regions[grade.answer_region_id]
+            queue.append(GradeQueueResponse(
+                grade=GradeResponse.model_validate(grade),
+                submission_id=region.submission_id,
+                student_name=students.get(str(region.submission_id)),
+                similar_students=[students[i] for i in grade.get_similar_submissions() if i in students],
+                criteria=criteria_for_region(region.question_id, criteria),
+                ocr_confidence=region.ocr_confidence,
+                text_corrected=region.original_ocr_text is not None,
+                question_id=region.question_id,
+                image_url=links[region.image_url],
+                extracted_text=region.extracted_text,
+            ))
+        return queue
+
+    @staticmethod
     def get_grades_by_exam(
         db: Session, 
         exam_id: UUID,
@@ -240,6 +291,7 @@ class GradeService:
         grade_id: UUID,
         feedback: Optional[str] = None,
         ta_user_id: Optional[UUID] = None,
+        seen_marks: Optional[int] = None,
     ) -> Optional[Grade]:
         """
         TA approves an AI-generated grade with optional feedback.
@@ -248,15 +300,21 @@ class GradeService:
             db: Database session
             grade_id: Grade UUID
             feedback: Optional TA feedback text
+            seen_marks: Marks on the TA's screen, to notice a regrade in between
             
         Returns:
             Updated Grade or None if not found
         """
         try:
-            grade = db.query(Grade).filter(Grade.id == grade_id).first()
+            grade = (
+                db.query(Grade).filter(Grade.id == grade_id)
+                .populate_existing().with_for_update().first()
+            )
             if not grade:
                 logger.warning(f"Grade not found: {grade_id}")
                 return None
+            if seen_marks is not None and seen_marks != grade.awarded_marks:
+                raise GradeChangedError("This answer was graded again meanwhile. Reload the page to see the new marks.")
             
             grade.ta_status = TAStatus.APPROVED.value
             grade.ta_note = feedback
@@ -296,18 +354,15 @@ class GradeService:
                 logger.warning(f"Grade not found: {grade_id}")
                 return None
             
-            # Calculate new awarded marks from criteria
-            new_awarded_marks = sum(
-                c.get("awarded", 0) if isinstance(c, dict) else c.awarded 
-                for c in criteria_breakdown
-            )
-            
-            # Update fields
-            grade.awarded_marks = new_awarded_marks
-            grade.criteria_breakdown = [
-                c if isinstance(c, dict) else c.model_dump() 
+            breakdown = [
+                c if isinstance(c, dict) else c.model_dump()
                 for c in criteria_breakdown
             ]
+            GradeService._check_override(db, grade, breakdown)
+
+            # Update fields
+            grade.awarded_marks = sum(c["awarded"] for c in breakdown)
+            grade.criteria_breakdown = breakdown
             grade.justification = f"[TA Override Reason]: {reason}"
             grade.ta_note = reason
             grade.ta_status = TAStatus.OVERRIDDEN.value
@@ -324,6 +379,66 @@ class GradeService:
             logger.error(f"Error overriding grade: {str(e)}")
             raise
     
+    @staticmethod
+    def get_criteria(db: Session, grade: Grade) -> List[Dict[str, Any]]:
+        """The rubric criteria a grade was given on."""
+        row = (
+            db.query(AnswerRegion.question_id, Rubric.criteria)
+            .join(Submission, Submission.id == AnswerRegion.submission_id)
+            .join(Rubric, Rubric.exam_id == Submission.exam_id)
+            .filter(AnswerRegion.id == grade.answer_region_id)
+            .first()
+        )
+        return criteria_for_region(row[0], row[1] or []) if row else []
+
+    @staticmethod
+    def _check_override(db: Session, grade: Grade, breakdown: List[Dict[str, Any]]) -> None:
+        """Raise ValueError if a TA gives more marks than the rubric allows."""
+        ids = [c["id"] for c in breakdown]
+        if len(ids) != len(set(ids)):
+            raise ValueError("Each criterion can only be marked once")
+        limits = {str(c.get("id")): c.get("marks", 0) for c in GradeService.get_criteria(db, grade)}
+        for item in breakdown:
+            limit = limits.get(item["id"])
+            if limit is not None and item["awarded"] > limit:
+                raise ValueError(f"{item['id']} has at most {limit} marks")
+        if sum(c["awarded"] for c in breakdown) > grade.max_marks:
+            raise ValueError(f"The total cannot be more than {grade.max_marks} marks")
+
+    @staticmethod
+    def replace_pending_grade(
+        db: Session,
+        grade_id: UUID,
+        new: GradeCreate,
+        embedding: Optional[List[float]],
+        corrected_text: str,
+        user_id: UUID,
+    ) -> Grade:
+        """Save a corrected text together with the grade the AI gave for it."""
+        grade = (
+            db.query(Grade).filter(Grade.id == grade_id)
+            .populate_existing().with_for_update().first()
+        )
+        if not grade or grade.ta_status != TAStatus.PENDING.value:
+            db.rollback()
+            raise GradeChangedError("This answer was reviewed meanwhile, so it was not graded again.")
+        region = db.query(AnswerRegion).filter(AnswerRegion.id == grade.answer_region_id).first()
+        region.correct_text(corrected_text, user_id)
+
+        values = new.model_dump()
+        grade.awarded_marks = grade.ai_awarded_marks = values["awarded_marks"]
+        grade.max_marks = values["max_marks"]
+        grade.criteria_breakdown = grade.ai_criteria_breakdown = values["criteria_breakdown"]
+        grade.justification = grade.ai_justification = values["justification"]
+        grade.confidence_score = grade.ai_confidence_score = values["confidence_score"]
+        grade.plagiarism_flag = values["plagiarism_flag"]
+        grade.similar_submission_ids = values["similar_submission_ids"]
+        grade.embedding = embedding
+        db.commit()
+        db.refresh(grade)
+        logger.info(f"Graded again with corrected text: {grade_id}")
+        return grade
+
     @staticmethod
     def update_grade_embedding(
         db: Session, 
@@ -447,19 +562,23 @@ class GradeService:
             raise
 
     @staticmethod
-    def get_exam_embeddings(db: Session, exam_id: UUID) -> List[Dict[str, Any]]:
+    def get_exam_embeddings(
+        db: Session, exam_id: UUID, question_id: str, exclude_submission_id: UUID
+    ) -> List[Dict[str, Any]]:
+        """Embeddings of other students' answers to the same question."""
         rows = (
-            db.query(Grade.answer_region_id, Grade.embedding)
+            db.query(AnswerRegion.submission_id, Grade.embedding)
             .join(AnswerRegion, AnswerRegion.id == Grade.answer_region_id)
             .join(Submission, Submission.id == AnswerRegion.submission_id)
             .filter(
                 Submission.exam_id == exam_id,
+                AnswerRegion.question_id == question_id,
+                AnswerRegion.submission_id != exclude_submission_id,
                 Grade.embedding.isnot(None),
             )
             .all()
         )
         return [
-            {"answer_region_id": str(answer_region_id), "vector": list(embedding)}
-            for answer_region_id, embedding in rows
-            if embedding is not None
+            {"submission_id": str(submission_id), "vector": [float(v) for v in embedding]}
+            for submission_id, embedding in rows
         ]

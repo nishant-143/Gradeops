@@ -4,8 +4,6 @@ GradeOps FastAPI Application.
 Main entry point for the backend API.
 """
 
-# Trigger uvicorn reload with updated env
-
 import logging
 import asyncio
 from contextlib import asynccontextmanager
@@ -13,14 +11,29 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 import time
+from sqlalchemy import inspect
 
-from app.api.routes import auth, exams, rubrics, submissions, answer_regions, grades, export, pipeline
-from app.core.supabase import SessionLocal, health_check
+from app.api.routes import auth, exams, rubrics, submissions, answer_regions, grades, export, pipeline, accuracy
+from app.core.config import settings
+from app.core.supabase import SessionLocal, engine, health_check
 from app.services import PipelineService
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
+
+
+def check_database_schema() -> None:
+    """Stop with a clear message if the newest migration has not been applied."""
+    database = inspect(engine)
+    if database.has_table("answer_regions", schema="public"):
+        columns = {column["name"] for column in database.get_columns("answer_regions", schema="public")}
+        if "original_ocr_text" in columns:
+            return
+    raise RuntimeError(
+        "The database is not up to date (migration 012 is missing). "
+        "Run this in the server folder: python setup_db.py"
+    )
 
 
 # Lifespan event handlers
@@ -40,13 +53,20 @@ async def lifespan(app: FastAPI):
     logger.info("GradeOps API starting...")
     try:
         health = await health_check()
-        if health["database"] and health["storage"]:
+        database_ok = health["database"]
+        if database_ok and health["storage"]:
             logger.info("[SUCCESS] All services healthy")
         else:
             logger.warning(f"[WARNING] Health check issues: {health}")
     except Exception as e:
+        database_ok = False
         logger.error(f"Health check failed: {e}")
-    
+
+    if database_ok:
+        check_database_schema()
+        with SessionLocal() as db:
+            PipelineService.recover_interrupted_jobs(db)
+
     worker_running = True
 
     async def pipeline_worker_loop():
@@ -71,7 +91,7 @@ async def lifespan(app: FastAPI):
     worker_task.cancel()
     try:
         await worker_task
-    except Exception:
+    except asyncio.CancelledError:
         pass
     logger.info("[STOP] GradeOps API shutting down...")
 
@@ -87,11 +107,7 @@ app = FastAPI(
 # CORS middleware
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:3000",
-        "http://localhost:5173",  # Vite dev server
-        "https://localhost:3000",
-    ],
+    allow_origins=settings.ALLOWED_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -122,7 +138,7 @@ async def global_exception_handler(request: Request, exc: Exception):
         status_code=500,
         content={
             "error": "Internal server error",
-            "detail": str(exc) if str(exc) else "Unknown error"
+            "detail": "Something went wrong on the server. See the server log for details."
         }
     )
 
@@ -132,7 +148,6 @@ async def global_exception_handler(request: Request, exc: Exception):
 async def health():
     """Check API health and database connection."""
     try:
-        from app.core.config import settings
         import httpx
         
         status = await health_check()
@@ -185,6 +200,7 @@ app.include_router(answer_regions.router)
 app.include_router(grades.router)
 app.include_router(export.router)
 app.include_router(pipeline.router)
+app.include_router(accuracy.router)
 
 logger.info("[SUCCESS] All routes registered")
 

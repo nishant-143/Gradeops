@@ -7,6 +7,7 @@ import {
 } from 'lucide-react'
 import { submissionsAPI, examsAPI } from '../api'
 import { useToast } from '../hooks'
+import { errorMessage } from '../utils/errors'
 
 const STEPS = [
   { num: 1, label: 'Create Exam',  sub: 'Title & metadata'   },
@@ -15,10 +16,10 @@ const STEPS = [
 ]
 
 const NEXT_STEPS = [
-  { icon: Cpu,            color: '#3b82f6', label: 'OCR & Splitting',  desc: 'System splits PDFs into pages and crops answer regions' },
-  { icon: Cpu,            color: '#8b5cf6', label: 'AI Grading',       desc: 'Qwen-VL OCR extracts text, LangGraph pipeline grades each answer' },
+  { icon: Cpu,            color: '#3b82f6', label: 'OCR & Splitting',  desc: 'Handwriting is read page by page and split into answers when they are numbered like the rubric (Q1, Q2, …)' },
+  { icon: Cpu,            color: '#8b5cf6', label: 'AI Grading',       desc: 'Start it on the export page. The LangGraph pipeline grades each answer against the rubric' },
   { icon: ClipboardCheck, color: '#f59e0b', label: 'TA Review',        desc: 'TAs review AI grades, approve or override with justification' },
-  { icon: Download,       color: '#10b981', label: 'Export',           desc: 'You export final grades as CSV or PDF' },
+  { icon: Download,       color: '#10b981', label: 'Export',           desc: 'You export final grades as CSV or JSON' },
 ]
 
 export default function ExamUpload() {
@@ -39,7 +40,7 @@ export default function ExamUpload() {
 
   /* ── File handling ── */
   const addFiles = (newFiles) => {
-    const pdfs = newFiles.filter(f => f.type === 'application/pdf')
+    const pdfs = newFiles.filter(f => f.type === 'application/pdf' || /\.pdf$/i.test(f.name))
     if (pdfs.length !== newFiles.length) toast.error('Only PDF files are supported')
     if (pdfs.length > 0) setFiles(prev => [...prev, ...pdfs])
   }
@@ -51,7 +52,12 @@ export default function ExamUpload() {
 
   const removeFile = (index) => {
     setFiles(prev => prev.filter((_, i) => i !== index))
-    setUploadProgress(prev => { const n = { ...prev }; delete n[index]; return n })
+    // Keep each status with its file: the files after the removed one move up
+    setUploadProgress(prev => Object.fromEntries(
+      Object.entries(prev)
+        .filter(([i]) => Number(i) !== index)
+        .map(([i, status]) => [Number(i) > index ? Number(i) - 1 : i, status])
+    ))
   }
 
   /* ── API calls ── */
@@ -64,32 +70,33 @@ export default function ExamUpload() {
       toast.success('Exam created! Now upload student PDFs.')
       setStep(2)
     } catch (error) {
-      toast.error(error.response?.data?.detail || 'Failed to create exam')
+      toast.error(errorMessage(error, 'Failed to create exam'))
     } finally { setIsCreatingExam(false) }
   }
 
   const uploadFiles = async () => {
     if (files.length === 0) { toast.error('Please select at least one PDF'); return }
     let successCount = 0
+    const failed = []
     for (let i = 0; i < files.length; i++) {
+      if (uploadProgress[i] === 'done') continue // already stored in an earlier try
       setUploadingFileIndex(i)
       try {
         await submissionsAPI.uploadSubmission(newExamId, files[i])
         setUploadProgress(prev => ({ ...prev, [i]: 'done' }))
         successCount++
       } catch (err) {
-        const detail = err.response?.data?.detail || `Failed to upload ${files[i].name}`
-        toast.error(detail)
+        failed.push(files[i].name)
+        toast.error(`${files[i].name}: ${errorMessage(err, 'upload failed')}`)
         setUploadProgress(prev => ({ ...prev, [i]: 'error' }))
       }
     }
     setUploadingFileIndex(null)
     if (successCount > 0) {
       toast.success(`${successCount} file${successCount > 1 ? 's' : ''} uploaded successfully!`)
-      setStep(3)
-    } else {
-      toast.error('All uploads failed. Check the backend server logs.')
     }
+    // Stay here while something failed, so it can be tried again
+    if (failed.length === 0) setStep(3)
   }
 
   const formatSize = (bytes) => {
@@ -260,7 +267,7 @@ export default function ExamUpload() {
                 type="file"
                 multiple
                 accept=".pdf"
-                onChange={e => addFiles(Array.from(e.target.files))}
+                onChange={e => { addFiles(Array.from(e.target.files)); e.target.value = '' }}
                 style={{ display: 'none' }}
               />
             </div>
@@ -274,7 +281,7 @@ export default function ExamUpload() {
                   </h3>
                   {uploadingFileIndex === null && (
                     <button
-                      onClick={() => setFiles([])}
+                      onClick={() => { setFiles([]); setUploadProgress({}) }}
                       style={{ background: 'none', border: 'none', color: '#475569', cursor: 'pointer', display: 'flex', gap: 4, alignItems: 'center', fontSize: 12, fontFamily: 'Inter, sans-serif' }}
                     >
                       <X size={14} /> Clear all
@@ -303,7 +310,7 @@ export default function ExamUpload() {
                           {prog === 'done' && <CheckCircle2 size={18} color="#10b981" />}
                           {prog === 'error' && <span style={{ fontSize: 12, color: '#f87171', fontWeight: 600 }}>Error</span>}
                           {uploadingFileIndex === i && <Loader2 size={18} color="#818cf8" style={{ animation: 'spinSlow 0.8s linear infinite' }} />}
-                          {prog === undefined && uploadingFileIndex !== i && (
+                          {prog !== 'done' && uploadingFileIndex === null && (
                             <button onClick={() => removeFile(i)} style={{ background: 'none', border: 'none', color: '#475569', cursor: 'pointer', padding: 4, display: 'flex' }}>
                               <Trash2 size={16} />
                             </button>
@@ -321,7 +328,9 @@ export default function ExamUpload() {
                     style={{ marginTop: 16 }}
                   >
                     <Upload size={16} />
-                    Upload {files.length} File{files.length > 1 ? 's' : ''}
+                    {Object.values(uploadProgress).includes('error') ? 'Try Again'
+                      : files.every((_, i) => uploadProgress[i] === 'done') ? 'Continue'
+                      : `Upload ${files.length} File${files.length > 1 ? 's' : ''}`}
                   </button>
                 )}
               </div>
@@ -358,7 +367,7 @@ export default function ExamUpload() {
             {/* Backend pipeline explainer */}
             <div className="glass-card" style={{ padding: 24 }}>
               <p style={{ fontSize: 12, fontWeight: 700, color: '#475569', letterSpacing: '0.08em', textTransform: 'uppercase', marginBottom: 20 }}>
-                What happens next (automatic)
+                What happens next
               </p>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
                 {NEXT_STEPS.map((ns, i) => (

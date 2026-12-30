@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useState } from 'react'
 import Layout from '../components/Layout'
 import {
   Plus, BarChart3, FileText, Clock, Upload, BookOpen,
@@ -7,13 +7,14 @@ import {
 import { useNavigate } from 'react-router-dom'
 import { examsAPI } from '../api'
 import { useToast } from '../hooks'
+import { errorMessage } from '../utils/errors'
 import { useAuthStore } from '../store/authStore'
 
 const STATUS = {
   draft:      { label: 'Draft',      color: 'var(--color-text-muted)', bg: 'var(--color-surface-hover)', border: 'var(--color-border)' },
   processing: { label: 'Processing', color: 'var(--color-info)',        bg: 'var(--color-info-bg)',        border: 'rgba(56,189,248,0.3)' },
   ready:      { label: 'In Review',  color: 'var(--color-warning)',     bg: 'var(--color-warning-bg)',     border: 'rgba(245,158,11,0.3)' },
-  complete:   { label: 'Complete',   color: 'var(--color-success)',     bg: 'var(--color-success-bg)',     border: 'rgba(34,197,94,0.3)'  },
+  exported:   { label: 'Complete',   color: 'var(--color-success)',     bg: 'var(--color-success-bg)',     border: 'rgba(34,197,94,0.3)'  },
 }
 
 const PIPELINE = [
@@ -24,42 +25,37 @@ const PIPELINE = [
   { icon: Download,       label: 'Export',    color: '#34d399' },
 ]
 
-const MOCK = [
-  { id: '1', title: 'Midterm Exam – CS101', status: 'ready',      submissions: 45, graded: 32, created_at: '2024-04-15' },
-  { id: '2', title: 'Final Exam – CS101',   status: 'processing', submissions: 48, graded: 12, created_at: '2024-04-20' },
-  { id: '3', title: 'Quiz 3 – CS201',       status: 'complete',   submissions: 30, graded: 30, created_at: '2024-04-10' },
-]
-
 export default function InstructorDashboard() {
   const navigate = useNavigate()
   const toast    = useToast()
   const { user } = useAuthStore()
-  const [exams, setExams]       = useState(MOCK)
-  const [loading, setLoading]   = useState(false)
+  const [exams, setExams]       = useState([])
+  const [loading, setLoading]   = useState(true)
 
-  useEffect(() => { load() }, [])
-
-  const load = async () => {
-    setLoading(true)
+  const load = useCallback(async () => {
     try {
       const d = await examsAPI.listExams()
-      setExams(d?.exams?.length > 0 ? d.exams : [])
-    } catch {} finally { setLoading(false) }
-  }
+      setExams(d.exams || [])
+    } catch (error) {
+      toast.error(errorMessage(error, 'Failed to load exams'))
+    } finally { setLoading(false) }
+  }, [toast])
+
+  useEffect(() => { load() }, [load])
 
   const del = async (id) => {
     if (!window.confirm('Delete this exam and all its data?')) return
     try { await examsAPI.deleteExam(id); toast.success('Deleted'); load() }
-    catch { toast.error('Failed to delete') }
+    catch (error) { toast.error(errorMessage(error, 'Failed to delete')) }
   }
 
-  const totalSubs    = exams.reduce((s, e) => s + (e.submissions || 0), 0)
-  const totalGraded  = exams.reduce((s, e) => s + (e.graded || 0), 0)
-  const pending      = exams.filter(e => e.status === 'ready').reduce((s, e) => s + ((e.submissions || 0) - (e.graded || 0)), 0)
+  const totalSubs    = exams.reduce((s, e) => s + e.submission_count, 0)
+  const totalGraded  = exams.reduce((s, e) => s + e.graded_count, 0)
+  const pending      = exams.reduce((s, e) => s + e.pending_review_count, 0)
 
   const stats = [
     { label: 'Exams',       value: exams.length,     icon: FileText,   color: '#14b8a6' },
-    { label: 'Pending',     value: pending || 0,     icon: Clock,      color: '#f59e0b' },
+    { label: 'To Review',    value: pending || 0,     icon: Clock,      color: '#f59e0b' },
     { label: 'Submissions', value: totalSubs || 0,   icon: BarChart3,  color: '#38bdf8' },
     { label: 'Graded',      value: totalGraded || 0, icon: TrendingUp, color: '#22c55e' },
   ]
@@ -149,7 +145,7 @@ export default function InstructorDashboard() {
 
               {exams.map((exam, i) => {
                 const cfg = STATUS[exam.status] || STATUS.draft
-                const pct = exam.submissions > 0 ? Math.round((exam.graded / exam.submissions) * 100) : 0
+                const pct = exam.submission_count > 0 ? Math.round((exam.graded_count / exam.submission_count) * 100) : 0
                 return (
                   <div key={exam.id} style={{
                     display: 'grid', gridTemplateColumns: '1fr 100px 140px 110px auto',
@@ -166,10 +162,10 @@ export default function InstructorDashboard() {
                       <p style={{ fontSize: 11, color: 'var(--color-text-faint)', marginTop: 2 }}>{new Date(exam.created_at).toLocaleDateString()}</p>
                     </div>
 
-                    <p style={{ fontSize: 13, color: 'var(--color-text-muted)' }}>{exam.submissions || 0}</p>
+                    <p style={{ fontSize: 13, color: 'var(--color-text-muted)' }}>{exam.submission_count}</p>
 
                     <div>
-                      <p style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 4 }}>{exam.graded || 0} / {exam.submissions || 0}</p>
+                      <p style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 4 }}>{exam.graded_count} / {exam.submission_count}</p>
                       <div style={{ width: 80, height: 3, background: 'var(--color-border)', borderRadius: 2, overflow: 'hidden' }}>
                         <div style={{ width: `${pct}%`, height: '100%', background: 'var(--color-primary)', borderRadius: 2 }} />
                       </div>

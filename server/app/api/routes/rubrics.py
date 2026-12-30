@@ -14,6 +14,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, status, Query, Body
 from sqlalchemy.orm import Session
 
+from app.core.access import get_exam_for, get_rubric_for
 from app.core.dependencies import require_role
 from app.core.supabase import get_db_session
 from app.schemas import RubricCreate, RubricUpdate, RubricResponse, ErrorResponse
@@ -33,7 +34,7 @@ def create_rubric(
     exam_id: str = Query(..., description="Exam UUID"),
     rubric: RubricCreate = Body(...),
     db: Session = Depends(get_db_session),
-    _user=Depends(require_role("instructor")),
+    user=Depends(require_role("instructor")),
 ):
     """
     Create a rubric for an exam.
@@ -47,7 +48,7 @@ def create_rubric(
         Created RubricResponse
     """
     try:
-        exam_uuid = UUID(exam_id)
+        exam_uuid = get_exam_for(db, user, exam_id).id
         db_rubric = RubricService.create_rubric(db, exam_uuid, rubric)
         logger.info(f"Rubric created for exam: {exam_id}")
         return RubricResponse.model_validate(db_rubric)
@@ -58,6 +59,8 @@ def create_rubric(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(e)
         )
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error creating rubric: {str(e)}")
         raise HTTPException(
@@ -73,7 +76,7 @@ def create_rubric(
 def get_rubric_by_exam(
     exam_id: str,
     db: Session = Depends(get_db_session),
-    _user=Depends(require_role("instructor", "ta")),
+    user=Depends(require_role("instructor", "ta")),
 ):
     """
     Get rubric for an exam.
@@ -86,7 +89,7 @@ def get_rubric_by_exam(
         RubricResponse
     """
     try:
-        exam_uuid = UUID(exam_id)
+        exam_uuid = get_exam_for(db, user, exam_id).id
         rubric = RubricService.get_rubric_by_exam(db, exam_uuid)
         
         if not rubric:
@@ -119,7 +122,7 @@ def get_rubric_by_exam(
 def get_rubric_by_id(
     rubric_id: str,
     db: Session = Depends(get_db_session),
-    _user=Depends(require_role("instructor", "ta")),
+    user=Depends(require_role("instructor", "ta")),
 ):
     """
     Get rubric by ID.
@@ -132,7 +135,7 @@ def get_rubric_by_id(
         RubricResponse
     """
     try:
-        rubric_uuid = UUID(rubric_id)
+        rubric_uuid = get_rubric_for(db, user, rubric_id).id
         rubric = RubricService.get_rubric_by_id(db, rubric_uuid)
         
         if not rubric:
@@ -166,7 +169,7 @@ def update_rubric(
     rubric_id: str,
     rubric_update: RubricUpdate,
     db: Session = Depends(get_db_session),
-    _user=Depends(require_role("instructor")),
+    user=Depends(require_role("instructor")),
 ):
     """
     Update a rubric.
@@ -180,7 +183,7 @@ def update_rubric(
         Updated RubricResponse
     """
     try:
-        rubric_uuid = UUID(rubric_id)
+        rubric_uuid = get_rubric_for(db, user, rubric_id).id
         rubric = RubricService.update_rubric(db, rubric_uuid, rubric_update)
         
         if not rubric:
@@ -192,10 +195,10 @@ def update_rubric(
         logger.info(f"Rubric updated: {rubric_id}")
         return RubricResponse.model_validate(rubric)
         
-    except ValueError:
+    except ValueError as e:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid rubric ID format"
+            detail=str(e)
         )
     except HTTPException:
         raise
@@ -214,7 +217,7 @@ def update_rubric(
 def delete_rubric(
     rubric_id: str,
     db: Session = Depends(get_db_session),
-    _user=Depends(require_role("instructor")),
+    user=Depends(require_role("instructor")),
 ):
     """
     Delete a rubric.
@@ -224,7 +227,7 @@ def delete_rubric(
         db: Database session
     """
     try:
-        rubric_uuid = UUID(rubric_id)
+        rubric_uuid = get_rubric_for(db, user, rubric_id).id
         deleted = RubricService.delete_rubric(db, rubric_uuid)
         
         if not deleted:

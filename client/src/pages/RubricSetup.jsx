@@ -6,13 +6,13 @@ import {
 } from 'lucide-react'
 import { rubricsAPI } from '../api'
 import { useToast } from '../hooks'
+import { errorMessage } from '../utils/errors'
 
 export default function RubricSetup() {
   const navigate = useNavigate()
   const { examId } = useParams()
   const toast = useToast()
 
-  const [title, setTitle] = useState('')
   const [criteria, setCriteria] = useState([
     { id: 1, name: '', maxMarks: '', description: '' },
   ])
@@ -66,8 +66,9 @@ export default function RubricSetup() {
   const total = getTotal()
 
   const saveRubric = async () => {
-    if (!title.trim()) { toast.error('Please enter a rubric title'); return }
     if (criteria.some(c => !c.name.trim())) { toast.error('All criteria must have names'); return }
+    const names = criteria.map(c => c.name.trim())
+    if (new Set(names).size !== names.length) { toast.error('Each criterion needs a different name'); return }
     if (criteria.some(c => !c.maxMarks || parseInt(c.maxMarks) <= 0)) { toast.error('All criteria must have marks > 0'); return }
     if (total === 0) { toast.error('Total marks must be greater than 0'); return }
 
@@ -75,9 +76,9 @@ export default function RubricSetup() {
     try {
       const payload = {
         criteria: criteria.map(c => ({
-          id: c.name,
+          id: c.name.trim(),
           marks: parseInt(c.maxMarks),
-          description: c.description,
+          description: c.description.trim() || c.name.trim(),
         })),
         max_marks: total,
       }
@@ -87,20 +88,17 @@ export default function RubricSetup() {
         toast.success('Rubric updated successfully!')
       } else {
         await rubricsAPI.createRubric(examId, payload)
-        toast.success('Rubric saved! The system will now begin AI grading.')
+        toast.success('Rubric saved! Start the AI grading on the export page.')
       }
-      setTimeout(() => navigate('/dashboard'), 1200)
+      setTimeout(() => navigate(`/export/${examId}`), 1200)
     } catch (error) {
-      const msg = error.response?.data?.detail ||
-        (Array.isArray(error.response?.data)
-          ? error.response.data.map(e => e.msg).join(', ')
-          : 'Failed to save rubric')
-      toast.error(msg)
+      toast.error(errorMessage(error, 'Failed to save rubric'))
     } finally { setIsSaving(false) }
   }
 
   /* marks distribution bar widths */
   const marksBarItems = criteria.map(c => ({
+    id: c.id,
     name: c.name || 'Unnamed',
     marks: parseInt(c.maxMarks) || 0,
   })).filter(c => c.marks > 0)
@@ -141,18 +139,6 @@ export default function RubricSetup() {
 
         {/* ── Rubric Builder ── */}
         <div className="glass-card" style={{ overflow: 'hidden', marginBottom: 24 }}>
-          {/* Rubric Title */}
-          <div style={{ padding: '20px 24px', borderBottom: '1px solid rgba(255,255,255,0.06)' }}>
-            <label className="label">Rubric Title</label>
-            <input
-              type="text"
-              className="input"
-              value={title}
-              onChange={e => setTitle(e.target.value)}
-              placeholder="e.g. CS101 Midterm Rubric"
-            />
-          </div>
-
           {/* Criteria */}
           <div style={{ padding: '20px 24px' }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}>
@@ -218,7 +204,7 @@ export default function RubricSetup() {
                         className="input"
                         value={criterion.name}
                         onChange={e => updateCriterion(criterion.id, 'name', e.target.value)}
-                        placeholder="e.g. Problem Solving Approach"
+                        placeholder="e.g. Q1, or Q2: Method"
                       />
                     </div>
                     <div>
@@ -277,7 +263,7 @@ export default function RubricSetup() {
               <div style={{ display: 'flex', height: 8, borderRadius: 4, overflow: 'hidden', gap: 2 }}>
                 {marksBarItems.map((item, i) => (
                   <div
-                    key={item.name}
+                    key={item.id}
                     style={{
                       flex: item.marks,
                       background: COLORS[i % COLORS.length],
@@ -290,7 +276,7 @@ export default function RubricSetup() {
               </div>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px 16px', marginTop: 10 }}>
                 {marksBarItems.map((item, i) => (
-                  <div key={item.name} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <div key={item.id} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                     <div style={{ width: 8, height: 8, borderRadius: 2, background: COLORS[i % COLORS.length] }} />
                     <span style={{ fontSize: 12, color: '#64748b' }}>{item.name} ({item.marks})</span>
                   </div>

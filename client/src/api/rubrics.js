@@ -5,16 +5,6 @@ import apiClient from './client';
  */
 export const rubricsAPI = {
   /**
-   * List rubrics
-   */
-  listRubrics: async (limit = 20, offset = 0) => {
-    const response = await apiClient.get('/api/rubrics', {
-      params: { limit, offset },
-    });
-    return response.data;
-  },
-
-  /**
    * Get rubric by Exam ID
    */
   getRubricByExam: async (examId) => {

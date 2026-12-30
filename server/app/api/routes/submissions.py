@@ -10,13 +10,16 @@ Endpoints:
 """
 
 import logging
+import re
 import uuid
-from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File, Form, Query
+from fastapi.concurrency import run_in_threadpool
 from sqlalchemy.orm import Session
 
+from app.core.access import get_exam_for, get_submission_for
+from app.core.config import settings
 from app.core.dependencies import require_role
-from app.core.supabase import SupabaseConfig, supabase
+from app.core.supabase import SupabaseConfig
 from app.core.supabase import get_db_session
 from app.schemas import (
     SubmissionCreate,
@@ -26,6 +29,7 @@ from app.schemas import (
     ErrorResponse,
 )
 from app.services import SubmissionService
+from app.services.storage_service import StorageService
 
 logger = logging.getLogger(__name__)
 
@@ -43,7 +47,7 @@ async def upload_submission(
     roll_number: str = Form(None),
     file: UploadFile = File(...),
     db: Session = Depends(get_db_session),
-    _user=Depends(require_role("instructor")),
+    user=Depends(require_role("instructor")),
 ):
     """
     Upload a new exam submission (PDF).
@@ -59,38 +63,44 @@ async def upload_submission(
         Created SubmissionResponse
     """
     try:
-        exam_uuid = UUID(exam_id)
-        
-        # Validate file is PDF
-        if file.content_type != "application/pdf":
+        exam_uuid = get_exam_for(db, user, exam_id).id
+
+        limit = settings.MAX_UPLOAD_SIZE_MB * 1024 * 1024
+        content = await file.read(limit + 1)
+        if len(content) > limit:
+            raise HTTPException(
+                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                detail=f"The file is larger than {settings.MAX_UPLOAD_SIZE_MB} MB"
+            )
+        # Check the content, since some browsers send no type for PDFs
+        if b"%PDF-" not in content[:1024]:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Only PDF files are allowed"
             )
-        
-        # Read file content
-        content = await file.read()
-        
-        # Try uploading to Supabase storage (may fail if bucket doesn't exist)
-        public_url = None
+
+        file_name = file.filename or "submission.pdf"
+        safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", file_name)[-100:]
         try:
-            object_path = f"{exam_id}/{uuid.uuid4()}_{file.filename}"
-            supabase.storage.from_(SupabaseConfig.EXAM_PDFS_BUCKET).upload(
-                path=object_path,
-                file=content,
-                file_options={"content-type": "application/pdf"},
+            pdf_url = await run_in_threadpool(
+                StorageService.upload,
+                SupabaseConfig.EXAM_PDFS_BUCKET,
+                f"{exam_uuid}/{uuid.uuid4()}_{safe_name}",
+                content,
+                "application/pdf",
             )
-            public_url = supabase.storage.from_(SupabaseConfig.EXAM_PDFS_BUCKET).get_public_url(object_path)
-            logger.info(f"File uploaded to Supabase storage: {object_path}")
         except Exception as storage_err:
-            logger.warning(f"Supabase storage upload failed (bucket may not exist): {storage_err}")
-            public_url = f"local://{file.filename}"  # Fallback placeholder
-        
-        # Create submission record in DB (always succeeds)
+            logger.error(f"Storage upload failed: {storage_err}")
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="The file could not be stored. Check the Supabase settings and that the "
+                       "storage buckets exist (python create_buckets.py)."
+            )
+
         submission_create = SubmissionCreate(
-            student_name=student_name or file.filename.replace('.pdf', '').replace('_', ' ').replace('-', ' '),
+            student_name=student_name or re.sub(r"[_-]+", " ", re.sub(r"\.pdf$", "", file_name, flags=re.IGNORECASE))[:255],
             roll_number=roll_number,
-            pdf_url=public_url,
+            pdf_url=pdf_url,
         )
 
         db_submission = SubmissionService.create_submission(db, exam_uuid, submission_create)
@@ -121,7 +131,7 @@ def list_submissions(
     exam_id: str = Query(...),
     status_filter: str = Query(None),
     db: Session = Depends(get_db_session),
-    _user=Depends(require_role("instructor", "ta")),
+    user=Depends(require_role("instructor", "ta")),
 ):
     """
     List submissions for an exam.
@@ -135,7 +145,7 @@ def list_submissions(
         List of SubmissionListResponse
     """
     try:
-        exam_uuid = UUID(exam_id)
+        exam_uuid = get_exam_for(db, user, exam_id).id
         submissions = SubmissionService.get_submissions_by_exam(
             db, exam_uuid, status_filter
         )
@@ -152,6 +162,8 @@ def list_submissions(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid exam ID format"
         )
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error listing submissions: {str(e)}")
         raise HTTPException(
@@ -167,7 +179,7 @@ def list_submissions(
 def get_submission(
     submission_id: str,
     db: Session = Depends(get_db_session),
-    _user=Depends(require_role("instructor", "ta")),
+    user=Depends(require_role("instructor", "ta")),
 ):
     """
     Get submission details.
@@ -180,17 +192,8 @@ def get_submission(
         SubmissionResponse
     """
     try:
-        submission_uuid = UUID(submission_id)
-        submission = SubmissionService.get_submission_by_id(db, submission_uuid)
-        
-        if not submission:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Submission {submission_id} not found"
-            )
-        
-        return SubmissionResponse.model_validate(submission)
-        
+        return SubmissionResponse.model_validate(get_submission_for(db, user, submission_id))
+
     except ValueError:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -214,7 +217,7 @@ def update_submission_status(
     submission_id: str,
     status_update: SubmissionUpdate,
     db: Session = Depends(get_db_session),
-    _user=Depends(require_role("instructor")),
+    user=Depends(require_role("instructor")),
 ):
     """
     Update submission status.
@@ -228,9 +231,14 @@ def update_submission_status(
         Updated SubmissionResponse
     """
     try:
-        submission_uuid = UUID(submission_id)
+        submission_uuid = get_submission_for(db, user, submission_id).id
+        if status_update.status is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="status is required"
+            )
         submission = SubmissionService.update_submission_status(
-            db, submission_uuid, status_update.status
+            db, submission_uuid, status_update.status.value
         )
         
         if not submission:
@@ -264,7 +272,7 @@ def update_submission_status(
 def delete_submission(
     submission_id: str,
     db: Session = Depends(get_db_session),
-    _user=Depends(require_role("instructor")),
+    user=Depends(require_role("instructor")),
 ):
     """
     Delete a submission.
@@ -274,7 +282,7 @@ def delete_submission(
         db: Database session
     """
     try:
-        submission_uuid = UUID(submission_id)
+        submission_uuid = get_submission_for(db, user, submission_id).id
         deleted = SubmissionService.delete_submission(db, submission_uuid)
         
         if not deleted:

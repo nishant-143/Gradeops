@@ -31,6 +31,7 @@ from .exam import (
     ExamUpdate,
     ExamResponse,
     ExamListResponse,
+    ExamSummaryResponse,
     ExamDetailResponse,
     ExamStatusEnum,
 )
@@ -62,6 +63,7 @@ from .grade import (
     GradeUpdate,
     GradeResponse,
     GradeApprove,
+    GradeRegrade,
     GradeOverride,
     GradeQueueResponse,
     GradeQueueListResponse,
@@ -82,6 +84,7 @@ __all__ = [
     "ExamUpdate",
     "ExamResponse",
     "ExamListResponse",
+    "ExamSummaryResponse",
     "ExamDetailResponse",
     "ExamStatusEnum",
     # Rubric
@@ -105,6 +108,7 @@ __all__ = [
     "GradeUpdate",
     "GradeResponse",
     "GradeApprove",
+    "GradeRegrade",
     "GradeOverride",
     "GradeQueueResponse",
     "GradeQueueListResponse",

@@ -1,5 +1,11 @@
 fastapi==0.104.1
 uvicorn[standard]==0.24.0
 pydantic==2.9.2
-Pillow==10.1.0
-pytesseract==0.3.13
+python-dotenv==1.0.1
+Pillow>=11.0,<14
+numpy>=2.0,<3
+opencv-python-headless>=4.10,<6
+rapidocr==3.10.1
+onnxruntime==1.32.0
+# Only used when OCR_ENGINE=claude
+anthropic>=1.5,<2

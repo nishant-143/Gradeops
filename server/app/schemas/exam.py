@@ -21,6 +21,7 @@ class ExamStatusEnum(str, Enum):
 class ExamBase(BaseModel):
     """Base exam schema."""
     title: str = Field(..., min_length=1, max_length=255, description="Exam title")
+    description: Optional[str] = Field(None, max_length=2000, description="Optional notes")
     status: ExamStatusEnum = Field(default=ExamStatusEnum.DRAFT, description="Exam status")
 
 
@@ -32,6 +33,7 @@ class ExamCreate(ExamBase):
 class ExamUpdate(BaseModel):
     """Schema for updating an exam."""
     title: Optional[str] = Field(None, min_length=1, max_length=255)
+    description: Optional[str] = Field(None, max_length=2000)
     status: Optional[ExamStatusEnum] = None
 
 
@@ -46,9 +48,16 @@ class ExamResponse(ExamBase):
         from_attributes = True
 
 
+class ExamSummaryResponse(ExamResponse):
+    """An exam in the list, with how far its grading is."""
+    submission_count: int = Field(default=0, description="Number of submissions")
+    graded_count: int = Field(default=0, description="Number of graded submissions")
+    pending_review_count: int = Field(default=0, description="Grades waiting for a TA")
+
+
 class ExamListResponse(BaseModel):
     """Schema for list of exams."""
-    exams: list[ExamResponse]
+    exams: list[ExamSummaryResponse]
     total: int = Field(..., description="Total number of exams")
 
 

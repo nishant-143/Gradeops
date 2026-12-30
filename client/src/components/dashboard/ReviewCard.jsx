@@ -1,19 +1,38 @@
-import React, { useState, useCallback } from 'react'
+import React, { useState, useEffect } from 'react'
 import {
-  CheckCircle, Edit3, ChevronRight, ChevronLeft,
-  Brain, AlertTriangle, FileText, TrendingUp,
+  CheckCircle, Edit3, ChevronRight, ChevronLeft, FileText,
 } from 'lucide-react'
 import PlagiarismFlag from './PlagiarismFlag'
 import GradeBreakdown from './GradeBreakdown'
 import AnswerImagePane from './AnswerImagePane'
 import { useToast } from '../../hooks'
 
-function ReviewCard({ grade, onApprove, onOverride, onNext, onPrevious, hasNext, hasPrev, progress }) {
+function ReviewCard({ grade, onApprove, onOverride, onRegrade, onNext, onPrevious, hasNext, hasPrev, progress, isSaving, shortcutsEnabled }) {
   const toast = useToast()
   const [feedback, setFeedback] = useState('')
   const [isOverriding, setIsOverriding] = useState(false)
-  const [overrideMarks, setOverrideMarks] = useState(grade?.marks || 0)
+  const [overrideMarks, setOverrideMarks] = useState({}) // criterion name -> text of its input
   const [overrideReason, setOverrideReason] = useState('')
+
+  const criteria = grade?.criteria_marks || []
+
+  const startOverride = () => {
+    setOverrideMarks(Object.fromEntries(criteria.map(c => [c.name, String(c.marks)])))
+    setIsOverriding(true)
+  }
+
+  /* Enter approves (with the typed feedback), O opens the override form */
+  useEffect(() => {
+    const handler = (e) => {
+      if (!grade || !shortcutsEnabled || isOverriding || isSaving || e.repeat) return
+      if (['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON'].includes(e.target.tagName)) return
+      if (e.ctrlKey || e.metaKey || e.altKey) return
+      if (e.key === 'Enter') { e.preventDefault(); onApprove(feedback) }
+      if (e.key === 'o' || e.key === 'O') { e.preventDefault(); startOverride() }
+    }
+    window.addEventListener('keydown', handler)
+    return () => window.removeEventListener('keydown', handler)
+  })
 
   if (!grade) {
     return (
@@ -29,21 +48,23 @@ function ReviewCard({ grade, onApprove, onOverride, onNext, onPrevious, hasNext,
     )
   }
 
-  const handleApprove = useCallback(() => {
-    onApprove(feedback)
-    setFeedback('')
-  }, [feedback, onApprove])
-
-  const handleOverride = useCallback(() => {
-    if (overrideMarks === '' || overrideReason.trim() === '') {
-      toast.error('Please fill in marks and reason')
+  const handleOverride = () => {
+    const newMarks = criteria.map(c => ({ ...c, marks: Number(overrideMarks[c.name] || NaN) }))
+    const wrong = newMarks.find(c =>
+      !Number.isInteger(c.marks) || c.marks < 0 || (c.max_marks !== null && c.marks > c.max_marks)
+    )
+    if (wrong) {
+      toast.error(`${wrong.name}: enter a whole number from 0 to ${wrong.max_marks ?? grade.total_marks}`)
       return
     }
-    onOverride(parseFloat(overrideMarks), overrideReason)
-    setIsOverriding(false)
-    setOverrideMarks(grade.marks)
-    setOverrideReason('')
-  }, [overrideMarks, overrideReason, onOverride, grade.marks, toast])
+    if (!overrideReason.trim()) {
+      toast.error('Please give a reason for the override')
+      return
+    }
+    onOverride(newMarks, overrideReason.trim())
+  }
+
+  const newTotal = criteria.reduce((sum, c) => sum + (parseInt(overrideMarks[c.name]) || 0), 0)
 
   /* Confidence radial */
   const confidence = grade.confidence_score ?? null
@@ -70,15 +91,13 @@ function ReviewCard({ grade, onApprove, onOverride, onNext, onPrevious, hasNext,
             display: 'flex', alignItems: 'center', justifyContent: 'center',
             fontSize: 15, fontWeight: 700, color: '#fff',
           }}>
-            {(grade.student_name || grade.student_id || 'S')[0].toUpperCase()}
+            {(grade.student_name || 'S')[0].toUpperCase()}
           </div>
           <div>
             <p style={{ fontSize: 14, fontWeight: 600, color: '#e2e8f0' }}>
-              {grade.student_name || grade.student_id || 'Unknown Student'}
+              {grade.student_name || 'Unknown Student'}
             </p>
-            {grade.student_id && grade.student_name && (
-              <p style={{ fontSize: 12, color: '#475569' }}>ID: {grade.student_id}</p>
-            )}
+            <p style={{ fontSize: 12, color: '#475569' }}>{grade.question}</p>
           </div>
         </div>
 
@@ -120,7 +139,7 @@ function ReviewCard({ grade, onApprove, onOverride, onNext, onPrevious, hasNext,
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 340px', gap: 20, alignItems: 'start' }}>
 
         {/* Left: Answer image pane */}
-        <AnswerImagePane grade={grade} />
+        <AnswerImagePane grade={grade} onRegrade={onRegrade} isSaving={isSaving} />
 
         {/* Right column */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
@@ -129,7 +148,7 @@ function ReviewCard({ grade, onApprove, onOverride, onNext, onPrevious, hasNext,
           <GradeBreakdown grade={grade} />
 
           {/* Plagiarism flag */}
-          {grade.plagiarism_score && <PlagiarismFlag grade={grade} />}
+          {grade.plagiarism_flag && <PlagiarismFlag grade={grade} />}
 
           {/* ── Actions panel ── */}
           <div style={{
@@ -158,7 +177,8 @@ function ReviewCard({ grade, onApprove, onOverride, onNext, onPrevious, hasNext,
 
                 {/* Approve button */}
                 <button
-                  onClick={handleApprove}
+                  onClick={() => onApprove(feedback)}
+                  disabled={isSaving}
                   className="btn btn-success btn-full"
                   style={{ marginBottom: 8 }}
                 >
@@ -173,7 +193,8 @@ function ReviewCard({ grade, onApprove, onOverride, onNext, onPrevious, hasNext,
 
                 {/* Override button */}
                 <button
-                  onClick={() => { setIsOverriding(true); setOverrideMarks(grade.marks) }}
+                  onClick={startOverride}
+                  disabled={isSaving || criteria.length === 0}
                   className="btn btn-warning btn-full"
                 >
                   <Edit3 size={17} />
@@ -191,17 +212,26 @@ function ReviewCard({ grade, onApprove, onOverride, onNext, onPrevious, hasNext,
                   ✏️ Override Grade
                 </p>
 
-                <div style={{ marginBottom: 12 }}>
-                  <label className="label">New Marks</label>
-                  <input
-                    type="number"
-                    className="input"
-                    value={overrideMarks}
-                    onChange={e => setOverrideMarks(e.target.value)}
-                    placeholder="Enter new marks"
-                    min="0"
-                  />
-                </div>
+                {criteria.map(c => (
+                  <div key={c.name} style={{ marginBottom: 12 }}>
+                    <label className="label" htmlFor={`marks-${c.name}`}>
+                      {c.name}{c.max_marks !== null && ` (max ${c.max_marks})`}
+                    </label>
+                    <input
+                      id={`marks-${c.name}`}
+                      type="number"
+                      className="input"
+                      value={overrideMarks[c.name] ?? ''}
+                      onChange={e => setOverrideMarks(marks => ({ ...marks, [c.name]: e.target.value }))}
+                      min="0"
+                      max={c.max_marks ?? undefined}
+                      step="1"
+                    />
+                  </div>
+                ))}
+                <p style={{ fontSize: 13, color: '#94a3b8', marginBottom: 12 }}>
+                  New total: <strong>{newTotal} / {grade.total_marks}</strong>
+                </p>
 
                 <div style={{ marginBottom: 14 }}>
                   <label className="label">Reason for Override *</label>
@@ -211,10 +241,11 @@ function ReviewCard({ grade, onApprove, onOverride, onNext, onPrevious, hasNext,
                     onChange={e => setOverrideReason(e.target.value)}
                     placeholder="Explain why you're changing the AI grade…"
                     rows={3}
+                    maxLength={1900}
                   />
                 </div>
 
-                <button onClick={handleOverride} className="btn btn-warning btn-full" style={{ marginBottom: 8 }}>
+                <button onClick={handleOverride} disabled={isSaving} className="btn btn-warning btn-full" style={{ marginBottom: 8 }}>
                   Confirm Override
                 </button>
                 <button
@@ -256,9 +287,4 @@ function ReviewCard({ grade, onApprove, onOverride, onNext, onPrevious, hasNext,
   )
 }
 
-export default React.memo(ReviewCard, (prev, next) =>
-  prev.grade?.id === next.grade?.id &&
-  prev.progress === next.progress &&
-  prev.hasNext === next.hasNext &&
-  prev.hasPrev === next.hasPrev
-)
+export default ReviewCard

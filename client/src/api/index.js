@@ -6,4 +6,5 @@ export { rubricsAPI } from './rubrics'
 export { submissionsAPI } from './submissions'
 export { systemAPI } from './system'
 export { pipelineAPI } from './pipeline'
+export { accuracyAPI } from './accuracy'
 

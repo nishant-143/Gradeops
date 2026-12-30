@@ -6,22 +6,20 @@ import KeyboardShortcuts from '../components/dashboard/KeyboardShortcuts'
 import { CheckCircle, XCircle, Clock, ChevronDown, Loader2, Keyboard } from 'lucide-react'
 import { useGradeQueue } from '../hooks/useGradeQueue'
 import { useGradeStore } from '../store/gradeStore'
-import { useToast } from '../hooks'
 import { examsAPI } from '../api'
 
 export default function ReviewQueue() {
   const [searchParams, setSearchParams] = useSearchParams()
   const examId = searchParams.get('exam_id')
-  const toast = useToast()
   const [showShortcuts, setShowShortcuts] = useState(false)
 
   const [exams, setExams] = useState([])
   const [loadingExams, setLoadingExams] = useState(true)
 
   const {
-    gradeQueue, currentGrade, currentIndex,
-    isLoading, nextGrade, previousGrade,
-    approve, override, hasNext, hasPrev, progress,
+    gradeQueue, currentGrade,
+    isLoading, isSaving, nextGrade, previousGrade,
+    approve, override, regrade, hasNext, hasPrev, progress,
   } = useGradeQueue(examId)
 
   const totalPending = useGradeStore(s => s.totalPending)
@@ -51,15 +49,16 @@ export default function ReviewQueue() {
   /* Keyboard shortcuts */
   useEffect(() => {
     const handler = (e) => {
-      if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return
+      if (['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return
+      if (e.ctrlKey || e.metaKey || e.altKey) return
+      if (showShortcuts && e.key !== '?') return
       if (e.key === 'j' || e.key === 'J') { e.preventDefault(); nextGrade() }
       if (e.key === 'k' || e.key === 'K') { e.preventDefault(); previousGrade() }
-      if (e.key === 'Enter') { e.preventDefault(); if (currentGrade) approve() }
       if (e.key === '?') { e.preventDefault(); setShowShortcuts(v => !v) }
     }
     window.addEventListener('keydown', handler)
     return () => window.removeEventListener('keydown', handler)
-  }, [currentGrade, nextGrade, previousGrade, approve])
+  }, [nextGrade, previousGrade, showShortcuts])
 
   const total   = totalPending + totalApproved + totalOverridden
   const donePct = total > 0 ? Math.round(((totalApproved + totalOverridden) / total) * 100) : 0
@@ -195,14 +194,18 @@ export default function ReviewQueue() {
           </div>
         ) : gradeQueue.length > 0 ? (
           <ReviewCard
+            key={currentGrade?.id}
             grade={currentGrade}
             onApprove={approve}
             onOverride={override}
+            onRegrade={regrade}
             onNext={nextGrade}
             onPrevious={previousGrade}
             hasNext={hasNext}
             hasPrev={hasPrev}
             progress={progress}
+            isSaving={isSaving}
+            shortcutsEnabled={!showShortcuts}
           />
         ) : (
           <div style={{

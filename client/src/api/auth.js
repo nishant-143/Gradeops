@@ -22,14 +22,6 @@ export const authAPI = {
   },
 
   /**
-   * Logout user
-   */
-  logout: async () => {
-    const response = await apiClient.post('/api/auth/logout');
-    return response.data;
-  },
-
-  /**
    * Get current user info
    */
   getCurrentUser: async () => {

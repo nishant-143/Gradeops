@@ -1,6 +1,7 @@
-import { useEffect, useState, useCallback } from 'react'
+import { useEffect, useState, useCallback, useRef } from 'react'
 import { useGradeStore } from '../store/gradeStore'
 import { gradesAPI } from '../api'
+import { errorMessage } from '../utils/errors'
 import { useToast } from './useToast'
 
 /**
@@ -10,80 +11,90 @@ import { useToast } from './useToast'
 export const useGradeQueue = (examId) => {
   const toast = useToast()
   const [isLoading, setIsLoading] = useState(false)
+  const [isSaving, setIsSaving] = useState(false)
+  const savingRef = useRef(false)
 
   const gradeQueue = useGradeStore(s => s.gradeQueue)
   const currentGrade = useGradeStore(s => s.currentGrade)
   const currentIndex = useGradeStore(s => s.currentIndex)
   const setGradeQueue = useGradeStore(s => s.setGradeQueue)
-  const nextGradeStore = useGradeStore(s => s.nextGrade)
-  const previousGradeStore = useGradeStore(s => s.previousGrade)
-  const updateGrade = useGradeStore(s => s.updateGrade)
-  const removeFromQueue = useGradeStore(s => s.removeFromQueue)
+  const setStats = useGradeStore(s => s.setStats)
+  const nextGrade = useGradeStore(s => s.nextGrade)
+  const previousGrade = useGradeStore(s => s.previousGrade)
+  const markReviewed = useGradeStore(s => s.markReviewed)
+  const replaceInQueue = useGradeStore(s => s.replaceInQueue)
 
-  // Load initial queue
+  // Load the queue whenever another exam is chosen
   useEffect(() => {
-    if (examId) {
-      loadQueue()
+    let isCurrent = true
+    const loadQueue = async () => {
+      setGradeQueue([])
+      setStats({})
+      if (!examId) return
+      setIsLoading(true)
+      try {
+        const [queue, stats] = await Promise.all([
+          gradesAPI.getQueue(examId),
+          gradesAPI.getExamStats(examId),
+        ])
+        if (!isCurrent) return
+        setGradeQueue(queue)
+        setStats(stats)
+      } catch (error) {
+        if (isCurrent) toast.error(errorMessage(error, 'Failed to load grading queue'))
+      } finally {
+        if (isCurrent) setIsLoading(false)
+      }
     }
-  }, [examId])
+    loadQueue()
+    return () => { isCurrent = false }
+  }, [examId, setGradeQueue, setStats, toast])
 
-  const loadQueue = useCallback(async () => {
-    setIsLoading(true)
+  // Returns true when saved. Ignores a second click while the first is on its way.
+  const save = useCallback(async (request, onSaved, failureText) => {
+    if (!currentGrade || savingRef.current) return false
+    savingRef.current = true
+    setIsSaving(true)
     try {
-      const data = await gradesAPI.getQueue(examId, 'pending')
-      setGradeQueue(data.grades || [])
+      onSaved(await request(currentGrade.id))
+      return true
     } catch (error) {
-      toast.error('Failed to load grading queue')
+      toast.error(errorMessage(error, failureText))
+      return false
     } finally {
-      setIsLoading(false)
+      savingRef.current = false
+      setIsSaving(false)
     }
-  }, [examId, setGradeQueue, toast])
+  }, [currentGrade, toast])
 
   const approve = useCallback(
-    async (feedback = null) => {
-      if (!currentGrade) return
-
-      try {
-        await gradesAPI.approveGrade(currentGrade.id, feedback)
-        updateGrade(currentGrade.id, { ta_status: 'approved' })
-        removeFromQueue(currentGrade.id)
-        toast.success('Grade approved!')
-        
-        if (gradeQueue.length > currentIndex + 1) {
-          nextGradeStore()
-        }
-      } catch (error) {
-        toast.error('Failed to approve grade')
-      }
-    },
-    [currentGrade, currentIndex, gradeQueue, updateGrade, removeFromQueue, nextGradeStore, toast]
+    (feedback) => save(
+      (id) => gradesAPI.approveGrade(id, currentGrade.marks, feedback?.trim() || null),
+      (grade) => { markReviewed(grade.id, 'approved'); toast.success('Grade approved!') },
+      'Failed to approve grade'
+    ),
+    [save, currentGrade, markReviewed, toast]
   )
 
   const override = useCallback(
-    async (newMarks, reason = '') => {
-      if (!currentGrade) return
+    (criteriaMarks, reason) => save(
+      (id) => gradesAPI.overrideGrade(id, criteriaMarks, reason),
+      (grade) => { markReviewed(grade.id, 'overridden'); toast.success('Grade overridden!') },
+      'Failed to override grade'
+    ),
+    [save, markReviewed, toast]
+  )
 
-      try {
-        await gradesAPI.overrideGrade(currentGrade.id, {
-          override_marks: newMarks,
-          override_reason: reason,
-        })
-        updateGrade(currentGrade.id, {
-          ta_status: 'overridden',
-          marks: newMarks,
-          override_reason: reason,
-        })
-        removeFromQueue(currentGrade.id)
-        toast.success('Grade overridden!')
-        
-        if (gradeQueue.length > currentIndex + 1) {
-          nextGradeStore()
-        }
-      } catch (error) {
-        toast.error('Failed to override grade')
-      }
-    },
-    [currentGrade, currentIndex, gradeQueue, updateGrade, removeFromQueue, nextGradeStore, toast]
+  const regrade = useCallback(
+    (text) => save(
+      (id) => gradesAPI.regrade(id, text),
+      (item) => {
+        replaceInQueue(item)
+        toast.success(`${item.student_name}, ${item.question}: graded again, ${currentGrade.marks} → ${item.marks} of ${item.total_marks} marks`)
+      },
+      'Failed to grade the answer again'
+    ),
+    [save, currentGrade, replaceInQueue, toast]
   )
 
   return {
@@ -91,10 +102,12 @@ export const useGradeQueue = (examId) => {
     currentGrade,
     currentIndex,
     isLoading,
-    nextGrade: nextGradeStore,
-    previousGrade: previousGradeStore,
+    isSaving,
+    nextGrade,
+    previousGrade,
     approve,
     override,
+    regrade,
     hasNext: currentIndex < gradeQueue.length - 1,
     hasPrev: currentIndex > 0,
     progress: `${currentIndex + 1} / ${gradeQueue.length}`,

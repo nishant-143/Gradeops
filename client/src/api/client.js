@@ -26,8 +26,9 @@ apiClient.interceptors.request.use(
 apiClient.interceptors.response.use(
   (response) => response,
   (error) => {
-    // If 401, clear auth and redirect to login
-    if (error.response?.status === 401) {
+    // The session has ended: clear auth and redirect to login. A 401 without a
+    // session is a wrong password, which the login page shows itself.
+    if (error.response?.status === 401 && useAuthStore.getState().token) {
       useAuthStore.getState().logout();
       window.location.href = '/login';
     }
